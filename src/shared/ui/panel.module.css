@@ -1,16 +1,13 @@
 /*
  * 插件界面共用的样式（CSS Modules）。
  *
- * 由构建期编译（`tools/lib/build.mjs` 的 CSS 插件）：类名 hash 化（`[hash]_[local]`）+ 自动注入，
- * 与 DSH 官方客户端包同一套做法。因此这里不需要任何手写注入逻辑，也不会污染全局类名。
+ * v0.6.0 架构：彻底废除遮罩弹窗，两个组件（结构化表单、提示词库）均运行在侧栏 tab 里。
+ * 使用 `container-type: inline-size` + `@container (max-width: 440px)` 自适应窄侧栏。
  *
- * 三条**布局不变量**在这里落地，并由离线渲染测试直接读本文件断言（每条对应一次真实 UI 事故）：
- *  1. `.section` 不裁剪：分组曾用卡片包裹，`overflow: hidden` 把需要更多高度的字段裁掉；
- *  2. `.section` 不压缩：分组上写 `min-height: 0` 会把它压到内容高度以下，子元素互相压叠；
- *  3. `.modalBody` 是唯一滚动容器：`flex: 1 1 auto` + `min-height: 0` 才能在弹窗内收缩，
- *     溢出的内容出右侧滚动条，而不是被弹窗的 `overflow: hidden` 裁掉。
- *
- * 颜色一律用宿主的 CSS 变量（`--dsw-*`，带回退值），不在此处固化主题。
+ * 三条布局不变量：
+ *  1. `.section` 不裁剪（无 overflow: hidden）；
+ *  2. `.section` 不压缩（无 min-height: 0）；
+ *  3. `.modalBody` 是唯一滚动容器（`flex: 1 1 auto; min-height: 0; overflow-y: auto`）。
  */
 
 /* ---- 输入框工具栏里的入口按钮 ---- */
@@ -36,32 +33,13 @@
   cursor: not-allowed;
 }
 
-/* 打开状态：与关闭状态共用同一份布局，只换颜色。 */
 .triggerActive {
   border-color: var(--dsw-alias-state-business-primary, #4d6bfe);
   background: var(--dsw-alias-state-business-tertiary, rgba(77, 107, 254, 0.14));
   color: var(--dsw-alias-label-primary, inherit);
 }
 
-/* ---- 弹窗 ---- */
-.mask {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 24px;
-  box-sizing: border-box;
-  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.24));
-  /* 与 DSH Modal 原语一致的遮罩处理。 */
-  backdrop-filter: var(--dsw-mask-blur, blur(2px));
-}
-
-/* 表单本体：弹窗里撑满 .modal，侧栏 tab 里撑满宿主给的那块地方。
-   尺寸与定位一律由外层决定，这里只管"纵向撑开 + 让内容区成为唯一滚动容器"。
-   `height: 100%` 是给侧栏那边的：宿主的 tab 容器有确定高度，按百分比才撑得满
-   （弹窗里父级高度是 auto，百分比退回 content，行为不变）。 */
+/* ---- 侧栏面板根容器（声明为 size container 供窄侧栏自适应）---- */
 .panel {
   display: flex;
   flex-direction: column;
@@ -69,44 +47,20 @@
   height: 100%;
   min-height: 0;
   min-width: 0;
-}
-.modal {
-  display: flex;
-  flex-direction: column;
-  width: clamp(600px, 74vw, 900px);
-  max-width: 100%;
-  max-height: 70vh;
-  border: 0;
-  border-radius: 16px;
-  background: var(--dsw-alias-bg-layer-1, #ffffff);
-  box-shadow: var(--dsw-elevation-prominent, 0 4px 16px rgba(0, 0, 0, 0.12));
+  container-type: inline-size;
   color: var(--dsw-alias-label-primary, inherit);
   font-size: 13px;
-  overflow: hidden;
 }
 
 .modalHead {
   display: flex;
   align-items: center;
-  gap: 10px;
+  justify-content: space-between;
+  gap: 8px;
   flex-wrap: wrap;
   flex: none;
-  padding: 12px 16px;
+  padding: 10px 14px;
   border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
-}
-
-/* 标题行：占满剩余宽度，标题过长时允许收缩而不是把关闭按钮挤出去。 */
-.modalHeadTitle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.modalTitle {
-  font-size: 14px;
-  font-weight: 600;
 }
 
 .modalHint {
@@ -120,25 +74,49 @@
   color: var(--dsw-alias-label-caption, rgba(128, 128, 128, 0.85));
 }
 
-/* 图标按钮（弹窗右上角的关闭）：比普通次要按钮更紧凑。 */
-.iconButton {
-  min-width: 28px;
-  padding: 0 6px;
-  font-size: 14px;
-  line-height: 1;
+/* 顶部「编辑 / 预览」分段切页 */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  gap: 2px;
+  border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-2, rgba(128, 128, 128, 0.06));
 }
 
-/* 唯一的滚动容器（见文件头第 3 条不变量）。 */
+.segmentBtn {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, rgba(128, 128, 128, 0.95));
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.segmentBtnActive {
+  background: var(--dsw-alias-bg-layer-1, #ffffff);
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);
+}
+
+/* 唯一的滚动容器 */
 .modalBody {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  padding: 16px 18px;
+  gap: 14px;
+  padding: 14px 16px;
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  /* 滚动条常驻槽位，避免内容增减时表单左右跳动。 */
   scrollbar-gutter: stable;
 }
 
@@ -146,18 +124,18 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
   flex: none;
-  padding: 12px 16px;
+  padding: 10px 14px;
   border-top: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
 }
 
-/* ---- 分组（见文件头第 1、2 条不变量）---- */
+/* ---- 分组（不裁剪、不压缩）---- */
 .section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .sectionHead {
@@ -166,7 +144,7 @@
   justify-content: space-between;
   width: 100%;
   gap: 8px;
-  padding: 0 0 8px;
+  padding: 0 0 6px;
   border: 0;
   border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
   background: transparent;
@@ -179,13 +157,42 @@
   text-align: left;
 }
 
+.sectionHeadStatic {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 8px;
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+  color: var(--dsw-alias-label-secondary, rgba(128, 128, 128, 0.95));
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.sectionTitleGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sectionBadge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-tertiary, rgba(77, 107, 254, 0.12));
+  color: var(--dsw-alias-label-secondary, rgba(128, 128, 128, 0.95));
+}
+
 .sectionBody {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
-/* 折叠指示符（▾ / ▸）：只换颜色，不占额外布局。 */
 .sectionToggleMark {
   color: var(--dsw-alias-label-caption, rgba(128, 128, 128, 0.85));
 }
@@ -205,6 +212,7 @@
 
 .input {
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   padding: 7px 9px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
@@ -217,15 +225,11 @@
   resize: vertical;
 }
 
-/* 多行文本域：高度随内容自适应。下限约两行（避免空字段显得过窄），上限约 16 行（再长就在
-   **文本域内部**滚动）。这两个值是 JS 兜底（`fitTextArea`）读 computed style 的来源，
-   因此只在这里写一份 —— 以前 JS 与样式各存一份。 */
 .textarea {
   min-height: 58px;
   max-height: 338px;
 }
 
-/* 单行输入不需要纵向拖拽。 */
 .textInput {
   resize: none;
 }
@@ -237,7 +241,6 @@
   flex-wrap: wrap;
 }
 
-/* 互斥选项（chip）：选中态只换颜色，布局不变。 */
 .chip {
   display: inline-flex;
   align-items: center;
@@ -263,42 +266,77 @@
   gap: 6px;
 }
 
-/* 逐条编辑：条目纵向排列，「添加一条」靠左对齐（不占满整行）。 */
+.inlineHintRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .listColumn {
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
+.listRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.listRowActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* 手动工具行：宽屏并排，窄侧栏（@container）下堆叠为两行卡片 */
+.toolRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.toolRowTop {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 50%;
+  min-width: 0;
+}
+
 .listAdd {
   align-self: flex-start;
 }
 
-/* 工具配对编辑里的一句说明文字。 */
 .toolHint {
   color: var(--dsw-alias-label-caption, rgba(128, 128, 128, 0.85));
   font-size: 12px;
 }
 
-/* 通用的一行小字（说明、状态、来源）；失败态用 `.dangerText` 覆盖颜色。 */
 .captionText {
   margin: 0;
   font-size: 12px;
   color: var(--dsw-alias-label-caption, rgba(128, 128, 128, 0.85));
 }
 
-.dangerText {
+.dangerInline {
+  font-size: 12px;
   color: var(--dsw-alias-state-error-primary, #e5484d);
 }
 
-/* ---- 提示词库：搜索行与结果列表 ---- */
+/* ---- 提示词库 ---- */
 .searchRow {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-/* 占满剩余宽度且允许收缩（输入框在窄列里不被挤爆）。 */
 .grow {
   flex: 1 1 auto;
   min-width: 0;
@@ -310,7 +348,6 @@
   gap: 6px;
 }
 
-/* 结果条目：整块可点，长文本换行（`.button` 是给单行按钮写的，这里覆盖几处）。 */
 .itemButton {
   composes: button;
   display: block;
@@ -340,14 +377,18 @@
   margin-top: 2px;
 }
 
-/* 失败态的一行小字：与 `.captionText` 同布局，只换颜色。
-   （单独成一个类，是为了让组件侧不必拼模板字符串。） */
 .dangerCaption {
   composes: captionText;
   color: var(--dsw-alias-state-error-primary, #e5484d);
 }
 
-/* 详情里的标题行：标题过长时省略，而不是把返回按钮挤走。 */
+.detailHeading {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
 .detailTitle {
   font-weight: 600;
   min-width: 0;
@@ -356,11 +397,8 @@
   white-space: nowrap;
 }
 
-/* 原文全文：等宽、可滚、保留换行。 */
 .libraryContent {
   margin: 0;
-  max-height: 46vh;
-  overflow: auto;
   padding: 10px 12px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
   border-radius: 8px;
@@ -370,6 +408,7 @@
   line-height: 1.6;
 }
 
+/* ---- 按钮 ---- */
 .button {
   display: inline-flex;
   align-items: center;
@@ -387,32 +426,50 @@
   white-space: nowrap;
 }
 
+.compactButton {
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+}
+
+.dangerButton {
+  border-color: var(--dsw-alias-state-error-primary, #e5484d);
+  color: var(--dsw-alias-state-error-primary, #e5484d);
+}
+
 .primaryButton {
   composes: button;
   padding: 0 14px;
-  height: 30px;
+  height: 28px;
   border: 0;
   background: var(--dsw-alias-state-business-primary, #4d6bfe);
   color: var(--dsw-alias-label-primary-foreground, #fff);
   font-weight: 600;
 }
 
-/* 禁用态的视觉由 `panel.css` 的 `[data-dsh-prompt-panel] button:disabled` 统一承担 ——
-   这里不要再写一份：那条的特异性更高（0,2,1 vs 0,2,0），写了也不生效。 */
-
 /* ---- 底部操作栏 ---- */
-.footerRow {
+.footerTools {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
-/* 模板下拉：宽度受限，否则最长的选项会把这一行撑开、把导入/导出/清空挤下去。 */
+.footerPrimary {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+
 .templateSelect {
   composes: button;
-  padding: 0 8px;
-  max-width: 260px;
+  padding: 0 6px;
+  height: 24px;
+  max-width: 140px;
 }
 
 .notice {
@@ -424,31 +481,117 @@
   color: var(--dsw-alias-state-error-primary, #e5484d);
 }
 
-/* ---- 预览区 ---- */
-.previewDetails {
-  font-size: 12px;
+/* ---- 全高预览视图（方案 A）---- */
+.previewPane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
-.previewSummary {
-  cursor: pointer;
+.previewEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 0;
+}
+
+.previewSummaryBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.previewMeta {
+  font-size: 12px;
+  font-weight: 600;
   color: var(--dsw-alias-label-secondary, rgba(128, 128, 128, 0.95));
 }
 
 .previewList {
-  margin: 8px 0 0;
-  padding: 0 0 0 16px;
-  color: var(--dsw-alias-label-secondary, rgba(128, 128, 128, 0.95));
-  line-height: 1.7;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.previewPre {
-  margin: 8px 0 0;
-  max-height: 260px;
-  overflow: auto;
-  padding: 10px;
+.previewItem {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary, rgba(128, 128, 128, 0.95));
+}
+
+.previewItemRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.previewItemCount {
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-caption, rgba(128, 128, 128, 0.85));
+}
+
+.previewBarTrack {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.18));
+  overflow: hidden;
+}
+
+.previewBarFill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--dsw-alias-state-business-primary, #4d6bfe);
+}
+
+.previewPreFull {
+  margin: 0;
+  padding: 10px 12px;
   border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
   border-radius: 8px;
   white-space: pre-wrap;
+  word-break: break-word;
   font-size: 12px;
-  line-height: 1.55;
+  line-height: 1.6;
+}
+
+/* ---- 窄侧栏自适应（300-440px）---- */
+@container (max-width: 440px) {
+  .modalHead {
+    padding: 8px 10px;
+  }
+
+  .modalBody {
+    padding: 10px 12px;
+    gap: 12px;
+  }
+
+  .modalFoot {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+
+  .templateSelect {
+    max-width: 104px;
+  }
+
+  .toolRow {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px;
+    border: 1px solid var(--dsw-alias-border-l2, rgba(128, 128, 128, 0.22));
+    border-radius: 8px;
+  }
+
+  .toolRowTop {
+    flex: none;
+  }
 }

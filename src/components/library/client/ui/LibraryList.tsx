@@ -1,48 +1,47 @@
 /**
- * 提示词库弹窗的列表视图：搜索行 + 状态行 + 结果列表。
- *
- * 从 `LibraryModal.tsx` 拆出（单文件行数上限）。它只接收状态与回调、自己不发起请求 ——
- * 请求由容器负责，与表单弹窗把副作用留在 `Modal` 的分工一致。
- *
- * 样式在 CSS Modules 里（`shared/ui/panel.module.css`）。
+ * 提示词库列表视图：搜索表单（支持回车检索）+ 状态行 + 结果列表 + 加载更多。
  */
-import type { ReactNode } from 'react'
+import type { FormEvent, ReactNode } from 'react'
 import type { LibraryState } from '../../shared/library.js'
 import type { LibraryComponentActions } from '../actions.js'
 import { SmallButton, TextInput } from '../../../../shared/ui/base.js'
 import s from '../../../../shared/ui/panel.module.css'
 
-/** 列表视图的 props。 */
 export interface LibraryListProps {
-  /** 检索弹窗状态。 */
-  library: LibraryState
-  /** store 动作（查询词经它写回）。 */
-  actions: LibraryComponentActions
-  /** 发起一次检索。 */
-  onSearch: () => void
-  /** 打开某一条的全文。 */
-  onOpen: (id: string) => void
+  readonly library: LibraryState
+  readonly actions: LibraryComponentActions
+  readonly onSearch: () => void
+  readonly onLoadMore: () => void
+  readonly onOpen: (id: string) => void
 }
 
-/**
- * 列表视图。
- * @param props - 状态与回调。
- * @returns 搜索行、状态行与结果列表。
- */
-export function LibraryList({ library, actions, onSearch, onOpen }: LibraryListProps): ReactNode {
+export function LibraryList({
+  library, actions, onSearch, onLoadMore, onOpen,
+}: LibraryListProps): ReactNode {
+  const searching = library.status === 'searching'
+  const canLoadMore = library.status === 'ready'
+    && !library.loadingMore
+    && library.items.length > 0
+    && library.total > library.items.length
+
   const statusLine = (() => {
-    if (library.status === 'searching') return '检索中…'
+    if (searching) return '检索中…'
     if (library.status === 'failed') return library.failure
-    if (library.status !== 'ready') return '输入关键词后点「检索」；留空则列出最新的一批'
+    if (library.status !== 'ready') return '输入关键词按回车或点「检索」；留空可列出最新提示词'
     if (library.items.length === 0) return '没有命中任何提示词'
     return library.total > library.items.length
-      ? `共 ${library.total} 条，显示前 ${library.items.length} 条`
+      ? `共 ${library.total} 条，已显示 ${library.items.length} 条`
       : `命中 ${library.items.length} 条`
   })()
 
+  const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault()
+    if (!searching) onSearch()
+  }
+
   return (
     <>
-      <div className={s.searchRow}>
+      <form className={s.searchRow} onSubmit={handleSubmit}>
         <div className={s.grow}>
           <TextInput
             value={library.query}
@@ -51,8 +50,15 @@ export function LibraryList({ library, actions, onSearch, onOpen }: LibraryListP
             onChange={value => actions.patch({ query: value })}
           />
         </div>
-        <SmallButton title="检索提示词库" onClick={onSearch}>检索</SmallButton>
-      </div>
+        <button
+          type="submit"
+          className={s.button}
+          title="检索提示词库"
+          disabled={searching}
+        >
+          {searching ? '检索中…' : '检索'}
+        </button>
+      </form>
       <p
         role="status"
         className={library.status === 'failed' ? s.dangerCaption : s.captionText}
@@ -85,6 +91,16 @@ export function LibraryList({ library, actions, onSearch, onOpen }: LibraryListP
           </button>
         ))}
       </div>
+      {canLoadMore || library.loadingMore ? (
+        <SmallButton
+          title="加载下一页提示词"
+          className={s.listAdd}
+          disabled={library.loadingMore}
+          onClick={onLoadMore}
+        >
+          {library.loadingMore ? '加载中…' : '加载更多'}
+        </SmallButton>
+      ) : null}
     </>
   )
 }

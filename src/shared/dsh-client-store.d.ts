@@ -51,7 +51,10 @@ declare module '@deepseek-ai/dsh-client-store' {
    * 组件通过槽位 props 收到它（由注册声明的 `store` 座位注入），因此不需要引入
    * ui-slots 的类型包。
    */
-  export type SnapshotSelectorHook<T> = <S>(selector: (state: T) => S) => S
+  export type SnapshotSelectorHook<T> = <S>(
+    selector: (state: T) => S,
+    eq?: (prev: S, next: S) => boolean,
+  ) => S
 
   /**
    * 声明一个 store。

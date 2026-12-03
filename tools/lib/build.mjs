@@ -1,15 +1,14 @@
 /**
  * 结构化输入任务插件的构建脚本。
  *
- * 产物（拆成组件后是四个）：
- *  - `lib/index.js`       host 聚合入口（装配两个组件）。
- *  - `lib/structured.js`  结构化提示词组件的 host 入口。
+ * 产物（拆成两个组件后是三个）：
+ *  - `lib/structured.js`  结构化提示词组件的 host 入口（同时作为包根入口）。
  *  - `lib/library.js`     提示词库组件的 host 入口。
  *  - `lib/client.js`      浏览器半边，CJS 闭包工厂，产物格式必须与 DSH 的动态 client bundle
  *                        契约一致：`window.__ModuleLoader__.load({ id, factory })`；
  *                        共享模块（react、cordis 等）通过注入的 require 解析，其余依赖内联。
  *
- * 三个 host 入口互不共享运行时（各自 import 自己的实现、各自内联），因此**每一个都必须零
+ * 两个 host 入口互不共享运行时（各自 import 自己的实现、各自内联），因此**每一个都必须零
  * import** —— `link:` 安装下 ESM 会 realpath 到源码目录，那里没有 node_modules。
  *
  * 打包器复用 DSH 源码树 `D:\dsh\deepseek-harness` 中已安装的 tsdown，
@@ -18,7 +17,7 @@
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { basename, dirname, resolve } from 'node:path'
+import { dirname, relative, resolve } from 'node:path'
 
 /** 仓库根目录（本文件位于 <插件根>/tools/lib/）。 */
 const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -127,7 +126,7 @@ const CSS_VIRTUAL_SUFFIX = '.mjs'
  * @returns 模块源码。
  */
 function styleInjectionModule(pluginId, fileId, css, classMap) {
-  const tagId = `${pluginId}/${basename(fileId)}`
+  const tagId = `${pluginId}/${relative(PLUGIN_ROOT, fileId).replace(/\\/g, '/')}`
   const lines = [
     `const css = ${JSON.stringify(css)};`,
     `const tagId = ${JSON.stringify(tagId)};`,
@@ -185,7 +184,12 @@ function cssPlugin(transform, pluginId) {
         minify: true,
       })
       const classMap = parsed.isModule
-        ? Object.fromEntries(Object.entries(result.exports ?? {}).map(([local, entry]) => [local, entry.name]))
+        ? Object.fromEntries(
+          Object.entries(result.exports ?? {}).map(([local, entry]) => [
+            local,
+            [entry.name, ...(entry.composes ?? []).map(item => item.name)].join(' '),
+          ]),
+        )
         : undefined
       return styleInjectionModule(pluginId, parsed.fileId, result.code.toString(), classMap)
     },

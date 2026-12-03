@@ -1,20 +1,19 @@
 /*
- * 两个弹窗共用的注入式样式。
+ * 插件共享注入式样式（选择器只锚在 `[data-dsh-prompt-panel]` 与 `[data-dsh-prompt-trigger]`）。
  *
- * 由构建期编译并在 bundle 执行时自动注入（`tools/lib/build.mjs` 的 CSS 插件，
- * 与 DSH 官方包的 `*.css` 处理方式一致）—— 所以不再需要手写 `installStyles` effect。
- *
- * 选择器**只锚在共享属性**上：`[data-dsh-prompt-panel]` 与 `[data-dsh-prompt-trigger]`。
- * 两个组件的弹窗根与按钮各带一个共享属性，因此加第三个组件时不必再改这里。
- * 这是「样式打坏弹窗」那次的教训：把后代选择器误写成逗号分隔的独立选择器列表后，
- * 裸的 `[data-…-modal]` 会无条件命中弹窗根元素，弹窗在真实浏览器里塌成 10px 高。
- *
- * 颜色一律用宿主的 CSS 变量（`--dsw-*`，带回退值），不在此处固化主题。
+ * v0.6.0：补充 `:focus-visible` 焦点环，增强键盘无障碍访问。
  */
 
 [data-dsh-prompt-trigger]:hover {
   border-color: var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.34));
   color: var(--dsw-alias-label-primary, inherit);
+}
+
+[data-dsh-prompt-trigger]:focus-visible,
+[data-dsh-prompt-panel] button:focus-visible,
+[data-dsh-prompt-panel] select:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, #4d6bfe);
+  outline-offset: 1px;
 }
 
 [data-dsh-prompt-panel] textarea,
@@ -39,7 +38,7 @@
   cursor: not-allowed;
 }
 
-/* 弹窗内容区的右侧滚动条：细、无轨道、跟随主题。 */
+/* 侧栏内容区滚动条：细、无轨道、跟随主题。 */
 [data-dsh-prompt-panel] [data-scroll] {
   scrollbar-width: thin;
   scrollbar-color: var(--dsw-alias-border-l3, rgba(128, 128, 128, 0.34)) transparent;

@@ -1,24 +1,14 @@
 /**
- * 表单**本体**：标题栏 + 可滚动内容区 + 底部操作栏。不含遮罩、不含弹窗尺寸。
- *
- * 从 `Modal.tsx` 拆出来的目的很具体：同一份表单要能挂在两个地方 ——
- *  - 弹窗（`Modal.tsx` 包一层 `.modal` 与遮罩）；
- *  - 宿主右侧栏的 tab（侧栏自己管宽度与位置）。
- *
- * 弹窗那套"按列测量 + 补偿 `fixed` 包含块"的定位逻辑留在 `Modal.tsx`，不进这里 ——
- * 侧栏里不需要测量，宿主给多少地方就用多少。
- *
- * 两条不变量仍然由这里承担（离线测试断言）：只有内容区滚动（标题栏与底栏 `flex: none`）、
- * 点遮罩**不关闭**（遮罩在 `Modal` 里，本身不绑点击）。第三条在 `panel.module.css`：分组容器
- * 既不裁剪也不压缩。
+ * 结构化表单本体（纯侧栏形态，彻底废除弹窗）。
+ * 顶部双切页切换编辑/全高预览 + 唯一滚动内容区 + 紧凑底栏。
  */
 import { useEffect, useRef, useState } from 'react'
-import type { ChangeEvent, ReactNode } from 'react'
-import type { PromptForm, PromptTemplate } from '../../shared/types.js'
-import type { AssistState } from '../../shared/types.js'
+import type { ChangeEvent, KeyboardEvent, ReactNode } from 'react'
+import type { SendResult } from '../../../../acl/client/types.js'
+import type { AssistState, FormView, PromptForm, PromptTemplate } from '../../shared/types.js'
 import type { FormActions } from '../actions.js'
-import { SmallButton } from '../../../../shared/ui/base.js'
 import { CollapsibleSection } from './CollapsibleSection.js'
+import { FormHeader } from './FormHeader.js'
 import { ModalFooter } from './ModalFooter.js'
 import type { Notice } from './ModalFooter.js'
 import { Preview } from './Preview.js'
@@ -30,91 +20,107 @@ import { RulesSection } from './sections/RulesSection.js'
 import { ToolsSection } from './sections/ToolsSection.js'
 import { parseFormDocument, serializeForm } from '../../shared/forms.js'
 import { buildSystemPromptSections, renderPrompt, validateForm } from '../../shared/prompt.js'
+import { estimateTokens } from '../../shared/tokens.js'
+import { sectionsTouchedBy } from '../store.js'
 import { AssistRow } from './AssistRow.js'
 import s from '../../../../shared/ui/panel.module.css'
 
-/** 提示的展示时长（ms）。 */
-const COPY_HINT_MS = 1800
+const NOTICE_MS = 2200
+const REVOKE_URL_DELAY_MS = 1000
 
-/** 表单本体的 props。 */
-export interface FormPanelProps {
-  /** 表单字段。 */
-  form: PromptForm
-  /** 已折叠的分组 id。 */
-  collapsed: readonly string[]
-  /** 当前表单套用的模板；未套用或解析不到时为 `undefined`。 */
-  applied: PromptTemplate | undefined
-  /** store 动作。 */
-  actions: FormActions
-  /** 关闭（弹窗里是关闭弹窗）。不给就不画关闭按钮 —— 侧栏 tab 的关闭手势在 tab 上。 */
-  onClose?: () => void
-  /** 把成稿作为一条用户消息投递进当前会话。 */
-  onSend: (prompt: string) => void
-  /** 自动填充的状态。 */
-  assist: AssistState
-  /** 改写那句话需求。 */
-  onBriefChange: (brief: string) => void
-  /** 请宿主跑一次扩写。 */
-  onAssist: () => void
-  /** 是否显示右上角的关闭按钮（缺省：有 `onClose` 才显示）。 */
-  showClose?: boolean
-  /**
-   * 降级说明：宿主没有右侧栏 tab 能力时，弹窗顶部要讲清为什么还是弹窗。
-   *
-   * 降级不静默 —— 否则用户会以为"侧栏功能坏了"，而实际是这个宿主版本没有那个槽位。
-   */
-  degradeNote?: string
+/** 为各分组计算折叠态摘要徽标（让用户折叠时也能一眼看清已填内容）。 */
+export function sectionBadgeOf(sectionId: string, form: PromptForm): string {
+  if (sectionId === 'rules') {
+    const count = form.rules.filter(x => x.trim() !== '').length
+      + form.forbidden.filter(x => x.trim() !== '').length
+    return count > 0 ? `${count} 条` : ''
+  }
+  if (sectionId === 'tools') {
+    const parts: string[] = []
+    if (form.toolPolicy === 'auto') parts.push('自动')
+    else if (form.toolPolicy === 'manual') {
+      const n = form.callableTools.filter(x => x.trim() !== '').length
+      parts.push(n > 0 ? `手动 · ${n} 工具` : '手动')
+    }
+    const g = form.toolGuidance.filter(x => x.trim() !== '').length
+    if (g > 0) parts.push(`${g} 策略`)
+    return parts.join(' / ')
+  }
+  if (sectionId === 'output') {
+    const parts: string[] = []
+    if (form.outputFormat !== '') parts.push(form.outputFormat.toUpperCase())
+    const f = form.fields.filter(x => x.trim() !== '').length
+    if (f > 0) parts.push(`${f} 字段`)
+    if (parts.length === 0 && form.outputSpec.trim() !== '') parts.push('已自定义')
+    return parts.join(' · ')
+  }
+  return ''
 }
 
-/**
- * 表单本体。
- * @param props - 表单、折叠状态、套用标记、动作与回调。
- * @returns 标题栏 + 内容区 + 底栏。
- */
+export interface FormPanelProps {
+  readonly view: FormView
+  readonly onChangeView: (view: FormView) => void
+  readonly form: PromptForm
+  readonly collapsed: readonly string[]
+  readonly applied: PromptTemplate | undefined
+  readonly canUndo: boolean
+  readonly actions: FormActions
+  readonly onSend: (prompt: string) => Promise<SendResult>
+  readonly assist: AssistState
+  readonly onBriefChange: (brief: string) => void
+  readonly onAssist: () => void
+}
+
 export function FormPanel({
-  form, collapsed, applied, actions, onClose, onSend, assist, onBriefChange, onAssist,
-  showClose = onClose !== undefined, degradeNote,
+  view, onChangeView, form, collapsed, applied, canUndo, actions, onSend,
+  assist, onBriefChange, onAssist,
 }: FormPanelProps): ReactNode {
   const [notice, setNotice] = useState<Notice | null>(null)
+  const [sending, setSending] = useState(false)
   const importRef = useRef<HTMLInputElement>(null)
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const mounted = useRef(true)
 
-  // 卸载时清掉未触发的提示定时器，避免在已卸载组件上 setState。
-  useEffect(() => () => {
-    if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
+    }
   }, [])
 
-  // 分段与全文只算一次：分段供预览显示逐段预算，全文供复制/发送。
   const sections = buildSystemPromptSections(form)
   const prompt = renderPrompt(sections)
+  const totalTokens = estimateTokens(prompt)
   const missing = validateForm(form)
   const canSend = missing.length === 0 && prompt !== ''
 
-  /**
-   * 显示一次性提示。
-   * @param kind - 成功或失败。
-   * @param text - 提示文案。
-   */
   const showNotice = (kind: Notice['kind'], text: string): void => {
+    if (!mounted.current) return
     setNotice({ kind, text })
     if (noticeTimer.current !== null) clearTimeout(noticeTimer.current)
-    noticeTimer.current = setTimeout(() => setNotice(null), COPY_HINT_MS)
+    noticeTimer.current = setTimeout(() => {
+      if (mounted.current) setNotice(null)
+    }, NOTICE_MS)
   }
 
-  /** 复制成稿到剪贴板，并短暂显示结果。 */
   const copyPrompt = (): void => {
     void copyText(prompt).then((ok) => {
       showNotice(ok ? 'ok' : 'failed', ok ? '已复制' : '复制失败')
     })
   }
 
-  /** 发送：把成稿作为一条用户消息投递进当前会话。 */
   const send = (): void => {
-    if (!canSend) return
-    onSend(prompt)
+    if (!canSend || sending) return
+    setSending(true)
+    void onSend(prompt).then((result) => {
+      if (!mounted.current) return
+      showNotice(result.ok ? 'ok' : 'failed', result.ok ? '已发送' : result.error)
+    }).finally(() => {
+      if (mounted.current) setSending(false)
+    })
   }
 
-  /** 导出当前表单为 JSON 文档（含 schema 版本号），便于在别的会话复用。 */
   const exportForm = (): void => {
     try {
       const text = JSON.stringify(serializeForm(form), null, 2)
@@ -124,30 +130,29 @@ export function FormPanel({
       anchor.href = url
       anchor.download = 'structured-prompt-form.json'
       anchor.click()
-      URL.revokeObjectURL(url)
+      setTimeout(() => { URL.revokeObjectURL(url) }, REVOKE_URL_DELAY_MS)
+      showNotice('ok', '已导出')
     } catch (error) {
       console.error('[structured-prompt] 导出表单失败：', error)
       showNotice('failed', '导出失败')
     }
   }
 
-  /** 从用户选择的 JSON 文件导入表单。 */
   const importForm = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (file === undefined) return
     void file.text().then((text: string) => {
+      if (!mounted.current) return
       try {
         const parsed = parseFormDocument(text)
-        // 空 patch 一律拒绝导入：`setForm` 是整体替换，拿一个空对象覆盖等于把用户已填
-        // 的内容清掉 —— 而"文件里没有可识别的字段"本就不该被视为一次成功的导入。
         if (Object.keys(parsed.patch).length === 0) {
           showNotice('failed', '文件里没有可识别的字段，表单未改动')
           return
         }
         actions.setForm(parsed.patch)
-        // 导入替换了整份表单：套用标记随之失效，否则场景条会继续声称表单来自某套模板。
         actions.setAppliedTemplate('')
+        actions.expandSections(sectionsTouchedBy(parsed.patch))
         if (parsed.warnings.length > 0) {
           console.warn('[structured-prompt] 导入时忽略了部分内容：', parsed.warnings)
           showNotice('ok', `已导入（忽略 ${parsed.warnings.length} 项）`)
@@ -164,7 +169,15 @@ export function FormPanel({
     })
   }
 
-  /** 分组 id → 渲染器。新增分组时这里与 `config.ts` 的 SECTIONS 同步扩展。 */
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+      if (canSend && !sending) {
+        event.preventDefault()
+        send()
+      }
+    }
+  }
+
   const renderers: Record<string, () => ReactNode> = {
     basic: () => <BasicSection form={form} actions={actions} />,
     rules: () => <RulesSection form={form} actions={actions} />,
@@ -173,75 +186,57 @@ export function FormPanel({
   }
 
   return (
-    <div data-dsh-prompt-panel="" className={s.panel}>
-      <div className={s.modalHead}>
-        <div className={s.modalHeadTitle}>
-          <span className={s.modalTitle}>结构化输入任务</span>
-          {missing.length > 0
-            ? (
-              <span className={s.modalHint}>
-                {`还差必填：${missing.join('、')}`}
-              </span>
-            )
-            : null}
-        </div>
-        {showClose && onClose !== undefined
-          ? (
-            <SmallButton
-              title="关闭（不改动输入框内容）"
-              ariaLabel="关闭"
-              className={s.iconButton}
-              onClick={onClose}
-            >
-              ×
-            </SmallButton>
-          )
-          : null}
-      </div>
+    <div data-dsh-prompt-panel="" data-form-view={view} className={s.panel} onKeyDown={handlePanelKeyDown}>
+      <FormHeader
+        view={view}
+        onChangeView={onChangeView}
+        totalTokens={totalTokens}
+        charCount={prompt.length}
+        missing={missing}
+      />
 
       <div data-scroll="" className={s.modalBody}>
-        {/* 降级说明：宿主没有 `sidebarRightTabs` 时，表单只能以弹窗出现 —— 讲清原因，
-            而不是让用户以为侧栏功能坏了。有 tab 通路时这一行不存在。 */}
-        {degradeNote === undefined ? null : (
-          <p role="note" data-degrade-note="" className={s.modalNote}>{degradeNote}</p>
+        {view === 'preview' ? (
+          <Preview
+            prompt={prompt}
+            sections={sections}
+            missing={missing}
+            onBackToEdit={() => onChangeView('edit')}
+          />
+        ) : (
+          <>
+            <AssistRow assist={assist} onBriefChange={onBriefChange} onAssist={onAssist} />
+            {applied === undefined ? null : (
+              <p role="note" data-applied-template="" className={s.modalNote}>
+                {`已套用模板「${applied.label}」：${applied.whenToUse}。请把本次具体任务写进「目标」。`}
+              </p>
+            )}
+            {SECTIONS.map((section) => {
+              const render = renderers[section.id]
+              if (render === undefined) return null
+              return (
+                <CollapsibleSection
+                  key={section.id}
+                  meta={section}
+                  badge={sectionBadgeOf(section.id, form)}
+                  collapsed={collapsed.includes(section.id)}
+                  onToggle={() => actions.toggleSection(section.id)}
+                >
+                  {render()}
+                </CollapsibleSection>
+              )
+            })}
+          </>
         )}
-        {/* 自动填充：一句话 → 字段。请求由带 `sessionId` 的容器发起，本组件只渲染状态 ——
-            与「复制 / 发送」的分工一致，网络与 store 副作用都不在这里。 */}
-        <AssistRow assist={assist} onBriefChange={onBriefChange} onAssist={onAssist} />
-        {applied === undefined ? null : (
-          // 场景条是**表单状态的陈述**（这份表单来自哪套模板），不是一次性提示：它会一直
-          // 显示到用户改套用别的模板、导入或清空。`data-applied-template` 是给渲染测试
-          // 用的锚点 —— 提示文案里的字样在预览区里也会出现，靠文本定位区分不开。
-          <p
-            // `note` 而不是 `status`：场景条是持久的状态陈述，不是需要播报的瞬时提示 ——
-            // 底部栏的 notice 已经占了 live region，同页再来一个只会变噪音。
-            role="note"
-            data-applied-template=""
-            className={s.modalNote}
-          >
-            {`已套用模板「${applied.label}」：${applied.whenToUse}。模板里的目标是形态化的，请把本次的具体任务写进「目标」。`}
-          </p>
-        )}
-        {SECTIONS.map((section) => {
-          const render = renderers[section.id]
-          if (render === undefined) return null
-          return (
-            <CollapsibleSection
-              key={section.id}
-              meta={section}
-              collapsed={collapsed.includes(section.id)}
-              onToggle={() => actions.toggleSection(section.id)}
-            >
-              {render()}
-            </CollapsibleSection>
-          )
-        })}
-
-        <Preview prompt={prompt} sections={sections} />
       </div>
 
       <ModalFooter
         actions={actions}
+        canUndo={canUndo}
+        onUndo={() => {
+          actions.undo()
+          showNotice('ok', '已撤销')
+        }}
         onExport={exportForm}
         onImportClick={() => importRef.current?.click()}
         importRef={importRef}
@@ -250,6 +245,8 @@ export function FormPanel({
         notice={notice}
         onSend={send}
         canSend={canSend}
+        sending={sending}
+        onAppliedTemplate={label => showNotice('ok', `已套用「${label}」`)}
       />
     </div>
   )

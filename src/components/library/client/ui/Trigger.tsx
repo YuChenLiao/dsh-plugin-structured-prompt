@@ -1,49 +1,78 @@
 /**
- * 提示词库的入口按钮（`conversation.input.left`）。
+ * 提示词库的入口按钮（`conversation.input.left`，`order: 22`）。
  *
- * 与结构化组件的入口完全平行：自己的 store、自己的开关、自己的弹窗。order 与结构化入口相邻，
- * 因此两个按钮在工具栏里并排出现。
- *
- * 样式在 CSS Modules 里（`shared/ui/panel.module.css`）。
+ * v0.6.0 彻底废除弹窗：
+ *  - 点击经防腐层 `open(sessionId)` 在右侧栏打开提示词库 tab（优先 `dsh-better-sidebar`，
+ *    自动降级到 DSH 原生右侧栏）；
+ *  - 若当前宿主无侧栏能力或打开失败，在按钮上短暂提示原因（不退回遮罩弹窗）。
  */
+import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import type { SnapshotSelectorHook } from '@deepseek-ai/dsh-client-store'
+import type { SidebarOpenResult } from '../../../../acl/client/types.js'
 import type { LibraryState } from '../../shared/library.js'
 import type { LibraryComponentActions } from '../actions.js'
 import s from '../../../../shared/ui/panel.module.css'
 
-/** 入口按钮的 props。 */
+const ERROR_HINT_MS = 3500
+
 export interface LibraryTriggerProps {
-  /** store 的读座位。 */
-  useStore: SnapshotSelectorHook<LibraryState>
-  /** store 的写座位。 */
-  actions: LibraryComponentActions
-  /** 会话标识；无会话时按钮禁用。 */
-  sessionId?: string
+  readonly useStore: SnapshotSelectorHook<LibraryState>
+  readonly actions: LibraryComponentActions
+  readonly sessionId?: string | undefined
+  readonly open?: ((sessionId?: string) => SidebarOpenResult) | undefined
 }
 
-/**
- * 入口按钮。
- * @param props - store 座位与会话标识。
- * @returns 按钮元素。
- */
-export function LibraryTrigger({ useStore, actions, sessionId }: LibraryTriggerProps): ReactNode {
-  const active = useStore(state => state.active)
+export function LibraryTrigger({
+  useStore, sessionId, open,
+}: LibraryTriggerProps): ReactNode {
+  const hasResults = useStore(state => state.items.length > 0)
+  const [errorHint, setErrorHint] = useState('')
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const mounted = useRef(true)
+
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (timer.current !== undefined) clearTimeout(timer.current)
+    }
+  }, [])
+
+  const flashError = (reason: string): void => {
+    if (!mounted.current) return
+    setErrorHint(reason)
+    if (timer.current !== undefined) clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      if (mounted.current) setErrorHint('')
+    }, ERROR_HINT_MS)
+  }
+
   const disabled = sessionId === undefined
+
   return (
     <button
       type="button"
       data-structured-prompt-library-trigger=""
       data-dsh-prompt-trigger=""
-      className={active ? `${s.trigger} ${s.triggerActive}` : s.trigger}
-      title="提示词库：检索公开提示词库，预览后可直接发送"
-      aria-haspopup="dialog"
-      aria-expanded={active}
+      className={errorHint !== '' || hasResults ? `${s.trigger} ${s.triggerActive}` : s.trigger}
+      title={errorHint !== '' ? errorHint : '提示词库：在右侧栏检索公开提示词'}
       disabled={disabled}
       onMouseDown={(event) => { event.preventDefault() }}
-      onClick={() => actions.open()}
+      onClick={() => {
+        if (open === undefined) {
+          flashError('侧栏服务未接入，无法打开提示词库')
+          return
+        }
+        const result = open(sessionId)
+        if (!result.ok) {
+          flashError(result.reason ?? '无法打开右侧栏提示词库')
+        } else {
+          setErrorHint('')
+        }
+      }}
     >
-      提示词库
+      {errorHint !== '' ? '侧栏不可用' : '提示词库'}
     </button>
   )
 }

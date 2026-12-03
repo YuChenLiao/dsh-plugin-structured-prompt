@@ -18,7 +18,7 @@
  *
  * 用法：node tools/setup-dev-links.mjs
  */
-import { existsSync, lstatSync, mkdirSync, rmSync, symlinkSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, symlinkSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -66,7 +66,7 @@ function link(name, source) {
   if (existing !== undefined) {
     let same = false
     try {
-      same = resolve(dest) === resolve(source)
+      same = realpathSync(dest) === realpathSync(source)
     } catch {
       same = false
     }

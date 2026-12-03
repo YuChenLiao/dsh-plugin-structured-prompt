@@ -1,21 +1,19 @@
 /**
- * 表单基础控件：文本域、单行输入、字段块、按钮。
+ * 表单基础控件：文本域、单行输入、字段块、按钮、互斥芯片组。
  *
- * 这些控件不知道表单字段的语义 —— 它们只接收值、变更回调与无障碍名，字段映射
- * 由 `sections/` 下的分组组件负责。
- *
- * 样式在 CSS Modules 里（`shared/ui/panel.module.css`，构建期 hash 化 + 自动注入），
- * 组件只为**动态值**保留内联 style（例如内容自适应高度）。
+ * v0.6.0 升级：
+ *  - `TextArea` 改用 `useRef` + `useLayoutEffect([value])`，消除旧版内联 ref 回调在每次渲染时的全表抖动；
+ *  - `TextInput` 支持 `onKeyDown` / `inputRef` / `id`（供回车提交与新增聚焦）；
+ *  - `Field` 支持 `htmlFor`（有则渲染 `<label htmlFor>`，无则渲染 `<div className={s.label}>` 避免孤立 label）；
+ *  - `ChipGroup` 补齐 `role="group"` 与 `aria-label`。
  */
-import type { CSSProperties, ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
+import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
 import s from './panel.module.css'
 
-/**
- * 浏览器是否支持 `field-sizing: content`（文本域按内容自适应高度）。
- * 支持的浏览器不需要 JS 参与；不支持的由 `fitTextArea` 兜底。
- *
- * 只探测一次并缓存：结果在整个页面生命周期内不变。
- */
+/** SSR 安全的 layoutEffect（服务端退化为 useEffect，避免 React 告警）。 */
+const useIsoLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
+
 function supportsContentSizing(): boolean {
   if (typeof document === 'undefined') return false
   const probe = document.createElement('textarea')
@@ -25,13 +23,6 @@ function supportsContentSizing(): boolean {
 
 let contentSizing: boolean | undefined
 
-/**
- * JS 兜底：把文本域高度贴合内容。
- *
- * 上限**从 computed style 读**（`.textarea` 的 `max-height`），而不是在 JS 里再存一份 —— 否则
- * 同一个约束会有两个真源，改了一边就悄悄分叉。
- * @param element - 文本域元素。
- */
 function fitTextArea(element: HTMLTextAreaElement | null): void {
   if (element === null || contentSizing === true) return
   element.style.height = 'auto'
@@ -40,35 +31,33 @@ function fitTextArea(element: HTMLTextAreaElement | null): void {
   element.style.height = `${target}px`
 }
 
-/** 多行文本域的 props。 */
 export interface TextAreaProps {
-  /** 当前值。 */
-  value: string
-  /** 值变更回调。 */
-  onChange: (value: string) => void
-  /** 占位符。 */
-  placeholder: string
-  /** 无障碍名。 */
-  ariaLabel: string
+  readonly id?: string | undefined
+  readonly value: string
+  readonly onChange: (value: string) => void
+  readonly placeholder: string
+  readonly ariaLabel: string
+  readonly onKeyDown?: ((event: KeyboardEvent<HTMLTextAreaElement>) => void) | undefined
 }
 
-/**
- * 多行文本域：高度随内容自适应，所以每条表单项都能完整展示，不会被限高。
- * @param props - 值、变更回调、占位符与无障碍名。
- * @returns 文本域元素。
- */
-export function TextArea({ value, onChange, placeholder, ariaLabel }: TextAreaProps): ReactNode {
+export function TextArea({ id, value, onChange, placeholder, ariaLabel, onKeyDown }: TextAreaProps): ReactNode {
   contentSizing ??= supportsContentSizing()
-  // 只有这里必须内联：`field-sizing` 是运行时能力探测的结果，浏览器不支持时根本不设。
-  const dynamic: CSSProperties = contentSizing ? { fieldSizing: 'content' } : {}
+  const ref = useRef<HTMLTextAreaElement | null>(null)
+  useIsoLayoutEffect(() => {
+    if (!contentSizing) fitTextArea(ref.current)
+  }, [value])
+
+  const dynamic: CSSProperties | undefined = contentSizing ? { fieldSizing: 'content' } : undefined
   return (
     <textarea
+      id={id}
+      ref={ref}
       value={value}
       placeholder={placeholder}
       aria-label={ariaLabel}
       className={`${s.input} ${s.textarea}`}
-      style={contentSizing ? dynamic : undefined}
-      ref={(element) => { if (!contentSizing) fitTextArea(element) }}
+      style={dynamic}
+      onKeyDown={onKeyDown}
       onChange={(event) => {
         if (!contentSizing) fitTextArea(event.currentTarget)
         onChange(event.target.value)
@@ -77,91 +66,63 @@ export function TextArea({ value, onChange, placeholder, ariaLabel }: TextAreaPr
   )
 }
 
-/** 单行输入的 props。 */
 export interface TextInputProps {
-  /** 当前值。 */
-  value: string
-  /** 值变更回调。 */
-  onChange: (value: string) => void
-  /** 占位符。 */
-  placeholder: string
-  /** 无障碍名。 */
-  ariaLabel: string
+  readonly id?: string | undefined
+  readonly value: string
+  readonly onChange: (value: string) => void
+  readonly placeholder: string
+  readonly ariaLabel: string
+  readonly onKeyDown?: ((event: KeyboardEvent<HTMLInputElement>) => void) | undefined
+  readonly inputRef?: RefObject<HTMLInputElement | null> | undefined
 }
 
-/**
- * 单行输入。
- * @param props - 值、变更回调、占位符与无障碍名。
- * @returns 输入元素。
- */
-export function TextInput({ value, onChange, placeholder, ariaLabel }: TextInputProps): ReactNode {
+export function TextInput({
+  id, value, onChange, placeholder, ariaLabel, onKeyDown, inputRef,
+}: TextInputProps): ReactNode {
   return (
     <input
+      id={id}
+      ref={inputRef}
       type="text"
       value={value}
       placeholder={placeholder}
       aria-label={ariaLabel}
       className={`${s.input} ${s.textInput}`}
+      onKeyDown={onKeyDown}
       onChange={event => onChange(event.target.value)}
     />
   )
 }
 
-/** 字段块的 props。 */
 export interface FieldProps {
-  /** 字段标签。 */
-  label: string
-  /** 是否必填（渲染星号）。 */
-  required?: boolean
-  /** 控件本体。 */
-  children: ReactNode
+  readonly label: string
+  readonly htmlFor?: string | undefined
+  readonly required?: boolean | undefined
+  readonly children: ReactNode
 }
 
-/**
- * 带标题的字段块。
- * @param props - 标签、必填标记与控件。
- * @returns 字段块元素。
- */
-export function Field({ label, required, children }: FieldProps): ReactNode {
+export function Field({ label, htmlFor, required, children }: FieldProps): ReactNode {
+  const mark = required === true ? <span className={s.requiredMark}>*</span> : null
   return (
     <div>
-      <label className={s.label}>
-        {label}
-        {required === true ? <span className={s.requiredMark}>*</span> : null}
-      </label>
+      {htmlFor !== undefined
+        ? <label htmlFor={htmlFor} className={s.label}>{label}{mark}</label>
+        : <div className={s.label}>{label}{mark}</div>}
       {children}
     </div>
   )
 }
 
-/** 次要按钮的 props。 */
 export interface SmallButtonProps {
-  /** 点击回调。 */
-  onClick: () => void
-  /** 提示文本（同时作为无障碍名的兜底）。 */
-  title: string
-  /** 按钮文字。 */
-  children: ReactNode
-  /** 无障碍名；缺省时用 `title`。 */
-  ariaLabel?: string
-  /** 是否禁用。 */
-  disabled?: boolean
-  /** 额外的类名（与 `.button` 叠加，用于紧凑按钮之类的变体）。 */
-  className?: string | undefined
-  /**
-   * 额外的**动态**样式。
-   *
-   * 静态样式请走 `className` —— 这个入口只留给"值只能在运行时算出来"的少数场景
-   * （例如按状态算出的对齐方式），否则样式又会散回 ts 里。
-   */
-  style?: CSSProperties | undefined
+  readonly onClick: () => void
+  readonly title: string
+  readonly children: ReactNode
+  readonly ariaLabel?: string | undefined
+  readonly disabled?: boolean | undefined
+  readonly className?: string | undefined
+  readonly style?: CSSProperties | undefined
 }
 
-/**
- * 次要按钮：统一 `type="button"` 与禁用态，避免各处重复写。
- * @param props - 回调、提示、文字、可选类名与动态样式。
- * @returns 按钮元素。
- */
 export function SmallButton({
   onClick, title, children, ariaLabel, disabled, className, style,
 }: SmallButtonProps): ReactNode {
@@ -180,24 +141,16 @@ export function SmallButton({
   )
 }
 
-/** 一组互斥 chip 的 props。 */
 export interface ChipGroupProps {
-  /** 选项：`[值, 显示文字]`。 */
-  options: readonly (readonly [string, string])[]
-  /** 当前选中的值。 */
-  value: string
-  /** 选择回调。 */
-  onPick: (value: string) => void
+  readonly options: readonly (readonly [string, string])[]
+  readonly value: string
+  readonly onPick: (value: string) => void
+  readonly ariaLabel?: string | undefined
 }
 
-/**
- * 互斥选项组（chip 形式）：用于策略与输出格式这类少量枚举。
- * @param props - 选项、当前值与回调。
- * @returns chip 组元素。
- */
-export function ChipGroup({ options, value, onPick }: ChipGroupProps): ReactNode {
+export function ChipGroup({ options, value, onPick, ariaLabel }: ChipGroupProps): ReactNode {
   return (
-    <div className={s.chipRow}>
+    <div className={s.chipRow} role="group" aria-label={ariaLabel}>
       {options.map(([optionValue, text]) => (
         <button
           key={optionValue === '' ? 'none' : optionValue}

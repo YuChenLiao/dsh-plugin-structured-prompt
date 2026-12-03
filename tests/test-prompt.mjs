@@ -23,7 +23,8 @@ const { applyFormatChoice, formatSpecStatus } = await import(
 const { TEMPLATES } = await import(
   pathToFileURL(resolve(SHARED, 'templates.ts')).href
 )
-const { createEmptyForm } = await import(pathToFileURL(resolve(SHARED, 'forms.ts')).href)
+const { createEmptyForm, completeForm } = await import(pathToFileURL(resolve(SHARED, 'forms.ts')).href)
+const { estimateTokens } = await import(pathToFileURL(resolve(SHARED, 'tokens.ts')).href)
 
 let failed = 0
 const check = (label, ok, detail = '') => {
@@ -126,9 +127,53 @@ check('顶层段落仍只有原始那 7 个标题',
 check('背景并入身份段', extended.includes('# 身份\n身份文本\n背景文本'))
 check('成功标准并入目标段', extended.includes('# 目标\n目标文本\n完成标准：完成判据'))
 check('禁止行为并入硬性规则段', extended.includes('禁止行为（同样不可违反）：\n- 禁止一'))
-check('字段级说明并入输出格式段', extended.includes('字段说明：\n- a: string'))
+check('JSON + fields 直接按 JSON 输出真字段（无占位符、无重复「字段说明：」）',
+  extended.includes('# 输出格式\n以 JSON 输出，字段如下：\n- a: string')
+  && !extended.includes('field_name: type')
+  && !extended.includes('字段说明：'))
 check('表达要求并入输出格式段', extended.includes('表达要求：中文简洁'))
-check('JSON 骨架被填入输出格式段', extended.includes(OUTPUT_FORMAT_SKELETONS.json))
+const skeletonOnly = buildSystemPrompt(form({ role: 'r', goal: 'g', outputFormat: 'json' }))
+check('无 fields 时仍输出默认 JSON 骨架', skeletonOnly.includes(OUTPUT_FORMAT_SKELETONS.json))
+
+// Markdown 与 Table + fields 同样直接输出真字段，不残留默认冲突小节/表头。
+const mdFields = buildSystemPrompt(form({
+  role: 'r', goal: 'g', outputFormat: 'markdown', fields: ['背景', '结论'],
+}))
+check('Markdown + fields 直接生成 ## 小节（无冲突默认 ## 结论 / ## 依据 / ## 后续动作）',
+  mdFields.includes('# 输出格式\n以 Markdown 输出，结构如下：\n## 背景\n## 结论')
+  && !mdFields.includes('## 依据') && !mdFields.includes('## 后续动作'))
+
+const tableCols = buildSystemPrompt(form({
+  role: 'r', goal: 'g', outputFormat: 'table', fields: ['指标', '当前值', '阈值'],
+}))
+check('Table + 简单列名直接生成真实 Markdown 表头（无占位 | 项 | 值 | 说明 |）',
+  tableCols.includes('| 指标 | 当前值 | 阈值 |\n| --- | --- | --- |')
+  && !tableCols.includes('| 项 | 值 | 说明 |'))
+
+// 即使 outputSpec 里存着默认占位骨架，一旦填了 fields，仍应输出真字段而非占位符。
+const jsonWithDefaultSkeletonAndFields = buildSystemPrompt(form({
+  role: 'r', goal: 'g', outputFormat: 'json',
+  outputSpec: OUTPUT_FORMAT_SKELETONS.json,
+  fields: ['status: "ok" | "fail"'],
+}))
+check('outputSpec 为默认骨架且存在 fields 时去除占位符直接生成真字段',
+  jsonWithDefaultSkeletonAndFields.includes('以 JSON 输出，字段如下：\n- status: "ok" | "fail"')
+  && !jsonWithDefaultSkeletonAndFields.includes('field_name: type'))
+
+// 中文 token 估算校准（不再每字按 1 计）。
+check('中文 token 估算按 ~0.65 权重计（100 汉字约 65 tokens，不再按 100 高估）',
+  estimateTokens('测'.repeat(100)) === 65)
+check('JSON 符号与 Emoji 不再严重低估',
+  estimateTokens('{"a":1}') >= 4 && estimateTokens('🚀') === 2)
+
+// 模板 build() 深拷贝数组，修改返回值不污染模板库单例。
+const t1 = TEMPLATES[0].build()
+t1.rules.push('被外部篡改')
+check('模板 build() 拷贝数组，不泄漏内部单例引用',
+  !TEMPLATES[0].build().rules.includes('被外部篡改'))
+const aligned = completeForm({ toolPolicy: 'manual', callableTools: ['a', 'b'] })
+check('completeForm 自动把 toolSlots 对齐到 callableTools 长度',
+  aligned.toolSlots.length === 2 && aligned.toolSlots[0] === '' && aligned.toolSlots[1] === '')
 
 // 5b) 回归防线：格式类型与格式说明**同时**给出时，骨架只出现一次。
 //
@@ -162,8 +207,9 @@ check('说明仍是某套骨架时整段替换',
   applyFormatChoice(OUTPUT_FORMAT_SKELETONS.json, 'text') === OUTPUT_FORMAT_SKELETONS.text)
 check('完全手写的说明不被覆盖',
   applyFormatChoice('以 TOML 输出', 'json') === '以 TOML 输出')
-check('清除格式选择时说明保持不变',
-  applyFormatChoice(OUTPUT_FORMAT_SKELETONS.json, '') === OUTPUT_FORMAT_SKELETONS.json)
+check('清除格式选择时：若是默认骨架则自动清空，若是手写则保持不变',
+  applyFormatChoice(OUTPUT_FORMAT_SKELETONS.json, '') === ''
+  && applyFormatChoice('以 TOML 输出', '') === '以 TOML 输出')
 
 // 说明带首尾空白时也要能识别出"仍是某套骨架"：用未 trim 的值比较会让替换不命中，
 // 说明留在旧格式上，而 formatSpecStatus 又按 trim 判定成 detached —— 界面把

@@ -19,8 +19,6 @@
 
 # 输出格式
 以 JSON 输出，字段如下：
-- field_name: type  // 说明
-字段说明：
 - severity: "P0" | "P1" | "P2" | "info"
 - metric: { name, value, unit, window }
 - threshold: { value, unit, source } 或 null

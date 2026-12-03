@@ -1,68 +1,52 @@
 /**
  * 提示词库路由用到的上游请求与响应工具。
  *
- * 从 `library.ts` 拆出：那里留"路由怎么注册、handler 怎么处理"，这里留"怎么打上游、失败怎么
- * 归一"。拆的直接原因是单文件行数上限（`tests/verify-install.mjs` 断言 260 行），顺带让上游
- * 交互可以单独读。
+ * v0.6.0 加固：
+ *  - `jsonBody` 区分客户端中止（499）、超时（504）、响应体超限（502）与非 JSON（502）；
+ *  - 复用防腐层 `jsonResponse`。
  */
+import { jsonResponse } from '../../../acl/host/runtime.js'
 import { LIBRARY_TIMEOUT_MS } from '../shared/library.js'
 
-/**
- * 上游请求的实现。
- *
- * 抽成参数是为了可测：路由的行为（上游 URL、映射、失败归一）不该依赖真实网络。
- */
+export { jsonResponse }
+
+/** 单次上游响应体最大允许字节数（2 MB），防止恶意或异常上游撑爆内存。 */
+const MAX_UPSTREAM_BYTES = 2 * 1024 * 1024
+
 export type LibraryFetchImpl = (url: string, init: RequestInit) => Promise<Response>
 
-/** 上游请求的结局。 */
 export type UpstreamOutcome =
-  | { readonly ok: true; readonly response: Response }
+  | { readonly ok: true; readonly response: Response; readonly timeoutSignal: AbortSignal }
+  | { readonly ok: false; readonly message: string; readonly status: number }
+
+export type JsonBodyOutcome =
+  | { readonly ok: true; readonly body: unknown }
   | { readonly ok: false; readonly message: string; readonly status: number }
 
 /**
- * 统一的 JSON 响应。
- * @param body - 响应体。
- * @param status - HTTP 状态码。
- * @returns 响应。
- */
-export function jsonResponse(body: unknown, status: number): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-    },
-  })
-}
-
-/**
- * 带超时地请求上游。
- *
- * 超时与浏览器取消取先到者；不向上游转发任何来自浏览器的头（只发 `accept`）。
- * @param url - 完整的上游地址。
+ * 带超时地请求上游（不转发浏览器头，禁用重定向）。
+ * @param url - 上游地址。
  * @param fetchImpl - 请求实现。
- * @param signal - 浏览器请求的取消信号。
- * @returns 结局；网络层失败被归一成可读说明，不作为异常抛出。
+ * @param signal - 浏览器请求取消信号。
+ * @returns 结局。
  */
 export async function requestUpstream(
   url: string,
   fetchImpl: LibraryFetchImpl,
   signal: AbortSignal,
 ): Promise<UpstreamOutcome> {
+  const timeoutSignal = AbortSignal.timeout(LIBRARY_TIMEOUT_MS)
   try {
     const response = await fetchImpl(url, {
       method: 'GET',
-      // 不跟随重定向：跟随就等于绕开配置里的地址（302 能把请求带去任意主机），
-      // 与"基础地址只来自配置"这条边界冲突。
       redirect: 'error',
       headers: { accept: 'application/json' },
-      signal: AbortSignal.any([signal, AbortSignal.timeout(LIBRARY_TIMEOUT_MS)]),
+      signal: AbortSignal.any([signal, timeoutSignal]),
     })
-    return { ok: true, response }
+    return { ok: true, response, timeoutSignal }
   } catch (error) {
-    // 浏览器已经走了：不必再回一条它读不到的响应，但仍给出结局以统一调用点。
     if (signal.aborted) return { ok: false, message: '请求已取消', status: 499 }
-    const timedOut = error instanceof Error && error.name === 'TimeoutError'
+    const timedOut = (error instanceof Error && error.name === 'TimeoutError') || timeoutSignal.aborted
     return {
       ok: false,
       message: timedOut
@@ -74,16 +58,28 @@ export async function requestUpstream(
 }
 
 /**
- * 读取上游响应体里的 JSON。
+ * 读取并解析上游响应体 JSON（含体积上限、超时与中止区分）。
  * @param response - 上游响应。
- * @returns 解析结果；不是 JSON 时给出失败说明。
+ * @param requestSignal - 浏览器请求取消信号。
+ * @param timeoutSignal - 上游超时信号。
+ * @returns 解析结果。
  */
 export async function jsonBody(
   response: Response,
-): Promise<{ ok: true; body: unknown } | { ok: false; message: string }> {
+  requestSignal?: AbortSignal,
+  timeoutSignal?: AbortSignal,
+): Promise<JsonBodyOutcome> {
   try {
-    return { ok: true, body: await response.json() }
-  } catch {
-    return { ok: false, message: '上游响应不是 JSON' }
+    const text = await response.text()
+    if (text.length > MAX_UPSTREAM_BYTES) {
+      return { ok: false, message: '上游响应体积超出上限', status: 502 }
+    }
+    return { ok: true, body: JSON.parse(text) as unknown }
+  } catch (error) {
+    if (requestSignal?.aborted === true) return { ok: false, message: '请求已取消', status: 499 }
+    if (timeoutSignal?.aborted === true || (error instanceof Error && error.name === 'TimeoutError')) {
+      return { ok: false, message: `读取上游响应超过 ${LIBRARY_TIMEOUT_MS} 毫秒`, status: 504 }
+    }
+    return { ok: false, message: '上游响应不是 JSON', status: 502 }
   }
 }

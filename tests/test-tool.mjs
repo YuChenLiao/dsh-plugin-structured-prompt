@@ -23,7 +23,7 @@ const { completeForm, createEmptyForm, FIELD_SHAPES: FORM_FIELD_SHAPES } = await
 )
 const { TEMPLATES } = await import(pathToFileURL(resolve(SRC, 'components', 'structured', 'shared', 'templates.ts')).href)
 const { resolveProviderName, runForeground } = await import(
-  pathToFileURL(resolve(SRC, 'components', 'structured', 'host', 'subagents.ts')).href
+  pathToFileURL(resolve(SRC, 'acl', 'host', 'subagents.ts')).href
 )
 // 参数边界与纯构建：多处断言直接调用它们，所以在文件顶部 import。
 const argsModule = await import(pathToFileURL(resolve(SRC, 'components', 'structured', 'host', 'args.ts')).href)
@@ -112,12 +112,10 @@ check('描述为模型视角且提到 subagent',
   && definition.description.includes('prompt'))
 check('参数 schema 是标准 JSON Schema（含 required 数组）',
   definition.parameters.type === 'object' && typeof definition.parameters.properties === 'object')
-// 与表单同一条规则：身份与目标必填。这是产品决策（表单里就是这两项必填），
-// 工具侧不放松 —— 否则两个入口对"什么算可提交的提示词"会有两套标准。
-// schema 的 `required` 刻意保留：它表达期望（模型该尽量给出身份与目标），而实现在模板在场时容忍
-// 缺失 —— 两者不是矛盾，是"宽进严出"（见 6g 与 README 的取舍列表）。
-check('schema 仍声明 role / goal 必填（表达期望，实现在模板在场时容忍缺失）',
-  [...(definition.parameters.required ?? [])].sort().join(',') === 'goal,role',
+// 传了 `template` 时可省 `role` / `goal`，因此顶层不再硬写 `required: ['role', 'goal']`
+// （避免严格按 JSON Schema 校验的宿主在进入 `narrowArgs` 前直接拒掉模板调用）。
+check('schema 顶层不再写死 required: [role, goal]（允许传 template 省略）',
+  definition.parameters.required === undefined,
   JSON.stringify(definition.parameters.required))
 
 const properties = definition.parameters.properties
@@ -140,9 +138,9 @@ const delegateText = [
 ].map(value => String(value ?? '')).join(' ')
 // `delegate` 在当前 DSH 版本不可用（`subagents.start` 未暴露给插件），描述必须把这件事说在前
 // 面 —— 否则模型会照描述去走一条断掉的路，然后判定整个工具没价值。
-check('delegate 描述钉住「可选」与「当前版本不可用」，且不含默认/优先措辞',
+check('delegate 描述钉住「可选」与 list()/start() 能力前提，且不含默认/优先措辞',
   delegateText.startsWith('Optional')
-  && delegateText.includes('NOT AVAILABLE')
+  && delegateText.includes('list()')
   && delegateText.includes('start()')
   && !/\balways\b|\bby default\b|\bprefer\b|\buse it first\b/i.test(delegateText),
   delegateText.slice(0, 160))
@@ -1386,7 +1384,7 @@ const assistPromptModule = await import(
   pathToFileURL(resolve(SRC, 'components', 'structured', 'host', 'assist-prompt.ts')).href
 )
 const clientAssist = await import(
-  pathToFileURL(resolve(SRC, 'components', 'structured', 'client', 'assist.ts')).href
+  pathToFileURL(resolve(SRC, 'shared', 'assist-client.ts')).href
 )
 check('客户端与宿主的自动填充路径一致',
   clientAssist.ASSIST_PATH === assistModule.ASSIST_ROUTE_PATH,
@@ -1658,7 +1656,7 @@ check('提示词库组件入口注册两条路由（经 ctx.inject），且不�
 // `pending ?? lastUsed` 就是"下一次请求会用的模型"。
 
 const assistModelModule = await import(
-  pathToFileURL(resolve(SRC, 'components', 'structured', 'host', 'assist-model.ts')).href
+  pathToFileURL(resolve(SRC, 'acl', 'host', 'model.ts')).href
 )
 /** 造一个 Session 鸭子类型 + 带投影的作用域。 */
 const sessionScope = projectionState => ({
@@ -1915,18 +1913,28 @@ check('convert 主链：产出补丁，且提示词里是原文 + 搬运指令�
   return sent.includes('原文正文') && sent.includes('搬运')
 })(), JSON.stringify(convertCalls[0] ?? {}).slice(0, 200))
 
-// bridge：一次性交接的语义（收不到就丢，不排队）。
+// bridge：会话隔离的一次性交接语义（收不到就丢，不排队；返回 false 不计入投递）。
 const bridgeModule = await import(pathToFileURL(resolve(SRC, 'shared', 'assist-bridge.ts')).href)
 bridgeModule.resetFormPatchListeners()
 check('bridge：没有订阅者时投递数为 0（静默丢弃，不留队列）',
-  bridgeModule.offerFormPatch({ role: 'x' }) === 0)
+  bridgeModule.offerFormPatch({ sessionId: 's1', patch: { role: 'x' }, warnings: [] }) === 0)
 const bridgeReceived = []
-const unsubscribeBridge = bridgeModule.onFormPatch(patch => { bridgeReceived.push(patch) })
-check('bridge：有订阅者时投递到手上',
-  bridgeModule.offerFormPatch({ role: 'y' }) === 1 && bridgeReceived[0]?.['role'] === 'y')
+const unsubscribeBridge = bridgeModule.onFormPatch((offer) => {
+  if (offer.sessionId !== 's1') return false
+  bridgeReceived.push(offer)
+  return true
+})
+check('bridge：命中目标会话时投递到手上并保留 warnings',
+  bridgeModule.offerFormPatch({ sessionId: 's1', patch: { role: 'y' }, warnings: ['w1'] }) === 1
+  && bridgeReceived[0]?.patch?.role === 'y'
+  && bridgeReceived[0]?.warnings?.[0] === 'w1')
+check('bridge：不同会话不误投递（多会话隔离）',
+  bridgeModule.offerFormPatch({ sessionId: 's2', patch: { role: 'other' }, warnings: [] }) === 0
+  && bridgeReceived.length === 1)
 unsubscribeBridge()
 check('bridge：退订后不再收到',
-  bridgeModule.offerFormPatch({ role: 'z' }) === 0 && bridgeReceived.length === 1)
+  bridgeModule.offerFormPatch({ sessionId: 's1', patch: { role: 'z' }, warnings: [] }) === 0
+  && bridgeReceived.length === 1)
 bridgeModule.resetFormPatchListeners()
 
 
@@ -2067,6 +2075,239 @@ check('三级路由：三级全空时给出两级各自的原因', (() => {
   return out.route === undefined && typeof out.reason === 'string'
     && out.reason.includes('会话模型') && out.reason.includes('默认模型')
 })())
+
+// ---- 15) v0.6.0 加固：subagents 前置探测、JSON 围栏、author 保留、无旧导出误报 ----
+
+class RemoteStubSubagents {
+  ping() { return 'pong' }
+}
+const remoteTool = toolModule.createStructuredPromptTool({
+  tools: { register: () => () => {} },
+  get: name => (name === 'subagents' ? new RemoteStubSubagents() : undefined),
+})
+const remoteErr = await rejectionOf(() => remoteTool.execute(
+  { role: 'r', goal: 'g', delegate: {} },
+  { agent: {}, signal: new AbortController().signal },
+))
+check('直投子代理：缺启动方法时先探测报可读错误（不抛 is not a function）并列出原型链方法',
+  remoteErr instanceof Error
+  && !remoteErr.message.includes('is not a function')
+  && remoteErr.message.includes('startActivation()')
+  && remoteErr.message.includes('ping')
+  && remoteErr.message.includes('call without `delegate`'),
+  String(remoteErr))
+
+const renderedNoSub = remoteTool.output.render({}, {
+  prompt: '# 身份\nr', template: '', missing: [], delegated: '', delegation: '',
+})
+check('无可用 subagents 时 render 不再诱导使用 delegate',
+  !renderedNoSub[0].text.includes('calling again with `delegate`'),
+  renderedNoSub[0].text)
+
+// 自动填充：不再误报「没有版本号的旧导出文件」，且模型意外返回非法 version 不抛 500。
+const cleanLlmCtx = {
+  get(name) {
+    if (name === 'llm') {
+      return {
+        stream: async function* () {
+          yield { type: 'text-delta', text: '已保留 {{var}}，结果：\n{"role":"审核员","goal":"查bug","version":"bad"}' }
+        },
+      }
+    }
+    return undefined
+  },
+}
+const cleanAssist = await assistModule.runAssist(
+  cleanLlmCtx,
+  new Request('http://localhost/api/structured-prompt/assist', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ brief: '写个审核提示词', sessionId: 's-clean' }),
+  }),
+  { assistProvider: 'p', assistModel: 'm' },
+)
+check('自动填充：不误报「旧导出文件」警告，遇前言 {{var}} 花括号和非法 version 均不崩溃',
+  !('error' in cleanAssist)
+  && cleanAssist.patch.role === '审核员'
+  && !cleanAssist.warnings.some(w => w.includes('旧导出文件'))
+  && cleanAssist.warnings.some(w => w.includes('version')),
+  JSON.stringify(cleanAssist))
+
+// narrowArgs 拒绝未知顶层键；splitCallableTools 支持跨行用途。
+const unknownKeyErr = await rejectionOf(async () => argsModule.narrowArgs({ role: 'r', goal: 'g', outputFormat: 'json' }))
+check('narrowArgs 拒绝未知顶层键（如 camelCase 拼错）',
+  unknownKeyErr instanceof Error && unknownKeyErr.message.includes('unknown argument "outputFormat"'),
+  String(unknownKeyErr))
+const multiLineTool = argsModule.splitCallableTools(['search: 第一行\n第二行'])
+check('splitCallableTools 支持跨行用途说明',
+  multiLineTool.tools[0] === 'search' && multiLineTool.slots[0] === '第一行\n第二行',
+  JSON.stringify(multiLineTool))
+
+// 提示词库：双重映射保留字符串 author；?limit= 空串走默认 10 而非 1。
+const clientLibModule = await import(pathToFileURL(resolve(SRC, 'components', 'library', 'client', 'library.ts')).href)
+const mappedSearch = clientLibModule.toSearchResult({
+  items: [{ id: 'p1', title: 'T', description: 'D', author: 'alice' }],
+  total: 1,
+  source: 'prompts.chat',
+})
+check('提示词库客户端 toSearchResult 保留字符串形式的 author（不再被抹空）',
+  mappedSearch.ok && mappedSearch.value.items[0]?.author === 'alice',
+  JSON.stringify(mappedSearch))
+
+let capturedLimitUrl = ''
+await libraryModule.handleLibrarySearch(
+  new Request('http://localhost/api/structured-prompt/library?limit='),
+  undefined,
+  async (url) => {
+    capturedLimitUrl = url
+    return new Response(JSON.stringify({ prompts: [], total: 0 }), { status: 200 })
+  },
+)
+check('提示词库 ?limit= 空串回退默认值 10（不再被夹成 1）',
+  capturedLimitUrl.includes('perPage=10'),
+  capturedLimitUrl)
+
+// ---- 16) 现行子代理契约：`startActivation(spec)` + `getProvider(name)` ----
+//
+// DSH 某个版本把子代理服务从 `list() + start()` 改成了 `startActivation(spec)`，并且
+// **不再枚举全部 provider 名**（改用 `getProvider(name)` 按名检查）。上面的用例仍走旧形状，
+// 测的是兼容分支；这一节专门钉现行契约，防止"测试绿、真机报 is not a function"重演。
+
+const subagentsModule = await import(
+  pathToFileURL(resolve(SRC, 'acl', 'host', 'subagents.ts')).href
+)
+
+/**
+ * 造一份现行契约形状的假服务。
+ * @param result 子代理终态结果（Promise）。
+ * @param options 故障开关。
+ */
+function makeActivationService(result, options = {}) {
+  const calls = []
+  const service = {
+    startActivation: async (spec) => {
+      calls.push(spec)
+      return {
+        childId: 'child-1',
+        name: options.name ?? 'agent-1',
+        messageId: 'msg-1',
+        result,
+        dispose: async () => {
+          if (options.disposeBoom === true) throw new Error('dispose boom')
+        },
+      }
+    },
+    getProvider: (name) => (options.unknownProvider === true ? undefined : { name }),
+  }
+  return { service, calls }
+}
+
+const okResult = Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: '子代理输出' }] })
+const signal = new AbortController().signal
+
+// 1) 成功路径：参数按契约传对，结果按 name 标识。
+{
+  const { service, calls } = makeActivationService(okResult)
+  const outcome = await runForeground(service, 'spawn', '任务正文', '冒烟', { id: 'parent' }, signal, 'tool')
+  check('现行契约成功：startActivation 收到的 provider / delivery / prompt / parent 都正确',
+    calls.length === 1
+    && calls[0].provider === 'spawn'
+    && calls[0].delivery === 'caller'
+    && calls[0].label === '冒烟'
+    && calls[0].prompt[0].text === '任务正文'
+    && calls[0].parent.id === 'parent',
+    JSON.stringify(calls[0]))
+  check('现行契约成功：返回 name 作为 runId 并带回输出',
+    outcome.runId === 'agent-1' && outcome.output === '子代理输出' && outcome.provider === 'spawn',
+    JSON.stringify(outcome))
+}
+
+// 2) provider 校验：getProvider 说不存在就必须抛可读错误（不再枚举全部名字）。
+{
+  const { service } = makeActivationService(okResult, { unknownProvider: true })
+  let error = null
+  try { resolveProviderName(service, 'nope', 'tool') } catch (thrown) { error = thrown }
+  check('现行契约：未知 provider 由 getProvider 判出并报可读错误',
+    error instanceof Error && error.message.includes('unknown subagent provider "nope"'),
+    String(error))
+  check('现行契约：默认 provider 是 spawn',
+    resolveProviderName(makeActivationService(okResult).service, undefined, 'tool') === 'spawn')
+}
+
+// 3) 终态 error：抛出带诊断的失败。
+{
+  const { service } = makeActivationService(Promise.resolve({
+    stopReason: 'error',
+    output: [{ type: 'text', text: '半截输出' }],
+    diagnostic: '背后原因',
+  }))
+  let error = null
+  try { await runForeground(service, 'spawn', 'p', 'l', {}, signal, 'tool') } catch (thrown) { error = thrown }
+  check('现行契约：终态 error 抛错并带诊断与半截输出',
+    error instanceof Error
+    && error.message.includes('subagent run failed')
+    && error.message.includes('背后原因')
+    && error.message.includes('半截输出'),
+    String(error))
+}
+
+// 4) dispose 失败但执行成功：错误不被吞掉。
+{
+  const { service } = makeActivationService(okResult, { disposeBoom: true })
+  let error = null
+  try { await runForeground(service, 'spawn', 'p', 'l', {}, signal, 'tool') } catch (thrown) { error = thrown }
+  check('现行契约：dispose 失败要抛出（不静默）',
+    error instanceof Error && error.message.includes('dispose boom'), String(error))
+}
+
+// 5) 执行与释放双双失败：AggregateError 同时保留两个原因。
+{
+  const { service } = makeActivationService(
+    Promise.resolve({ stopReason: 'aborted', output: [] }),
+    { disposeBoom: true },
+  )
+  let error = null
+  try { await runForeground(service, 'spawn', 'p', 'l', {}, signal, 'tool') } catch (thrown) { error = thrown }
+  check('现行契约：执行与释放都失败时抛 AggregateError 且两个原因都在',
+    error instanceof AggregateError
+    && error.errors.length === 2
+    && String(error.errors[1]).includes('dispose boom'),
+    String(error))
+}
+
+// 6) 没有 startActivation 也没有 start：探测阶段给可读错误，且列出真实方法名。
+{
+  const probe = subagentsModule.probeSubagentsService({
+    getProvider: () => ({}),
+    namesOf: () => ({}),
+    prompt: () => {},
+  })
+  check('现行契约：缺少启动方法时探测失败并列出真实方法',
+    probe.ok === false
+    && probe.available.includes('getProvider')
+    && probe.available.includes('namesOf'),
+    JSON.stringify(probe))
+}
+
+// 7) 旧契约兼容：只有 start() 的宿主仍能跑（回退分支）。
+{
+  const calls = []
+  const legacy = {
+    start: async (name, request) => {
+      calls.push({ name, request })
+      return {
+        id: 'legacy-run',
+        result: Promise.resolve({ stopReason: 'completed', output: [{ type: 'text', text: '旧契约输出' }] }),
+        dispose: async () => {},
+      }
+    },
+    list: () => ['spawn'],
+  }
+  const outcome = await runForeground(legacy, 'spawn', 'p', 'l', {}, signal, 'tool')
+  check('旧契约兼容：只有 start() 的宿主仍能委托',
+    outcome.output === '旧契约输出' && calls[0].name === 'spawn',
+    JSON.stringify(outcome))
+}
 
 if (failed > 0) {
   console.error(`\n${failed} 项工具测试未通过。`)

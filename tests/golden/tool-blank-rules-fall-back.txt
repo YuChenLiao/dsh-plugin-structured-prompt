@@ -18,14 +18,9 @@
 
 # 输出格式
 以 JSON 输出，字段如下：
-- field_name: type  // 说明
-字段说明：
-- severity: "blocker" | "major" | "minor"
-- file: string
-- line: number
-- problem: string
-- suggestion: string
+- summary: string  // 总体结论；无法获取改动时在此说明原因
+- issues: Array<{ severity: "blocker" | "major" | "minor", file: string, line: number, problem: string, suggestion: string }>
 表达要求：简洁直接，中文，不写客套话。
 
 # 数据不足时
-若无法获取完整改动内容，返回空数组并在 summary 中说明原因。
+若无法获取完整改动内容，issues 返回空数组并在 summary 中说明原因。

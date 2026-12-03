@@ -168,11 +168,9 @@ export const TOOL_PARAMETERS_SCHEMA = {
         },
       },
       description: 'Optional — run the built prompt as a foreground subagent instead of returning it. '
-        + 'NOT AVAILABLE in the current DSH build: the subagent service does not expose `start()` to '
-        + 'plugins, so this argument fails with a readable error. Omit it and use the returned text.',
+        + 'Requires the host subagents service to expose both `list()` and `start()`; if unavailable in the current DSH build, this argument fails with a readable error.',
     },
   },
-  required: ['role', 'goal'],
 }
 
 /** canonical 输出值的 schema。 */

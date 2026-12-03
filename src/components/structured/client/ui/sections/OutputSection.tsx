@@ -1,65 +1,61 @@
 /**
  * 「输出与兜底」分组：格式类型 → 格式说明 → 字段级说明 → 语言语气 → 兜底 → 示例。
  *
- * 选格式类型时会顺带更新格式说明里的骨架部分：说明为空就整段填入；已在某套骨架基础
- * 上追加过内容就只换骨架、保留追加；完全手写的说明不动（用户显式覆盖了格式类型）。
- * 规则本身在 `shared/format.ts` 的 `applyFormatChoice`（纯函数，便于测试），并在说明
- * 覆盖了格式类型时给出一句提示，避免"高亮的格式类型其实不生效"。
+ * v0.6.0：当手写 `outputSpec` 覆盖了所选格式类型时，在提示旁提供「重置为默认骨架」快捷按钮。
  */
 import type { ReactNode } from 'react'
 import type { OutputFormat, PromptForm } from '../../../shared/types.js'
 import type { FormActions } from '../../actions.js'
-import { ChipGroup, Field, TextArea, TextInput } from '../../../../../shared/ui/base.js'
+import { ChipGroup, Field, SmallButton, TextArea, TextInput } from '../../../../../shared/ui/base.js'
 import { ListEditor } from '../ListEditor.js'
 import { LIST_FIELDS, OUTPUT_FORMAT_OPTIONS } from '../config.js'
-import { applyFormatChoice, formatSpecStatus } from '../../../shared/format.js'
+import { applyFormatChoice, formatSpecStatus, resolveSkeleton } from '../../../shared/format.js'
 import s from '../../../../../shared/ui/panel.module.css'
 
-/** 输出与兜底分组的 props。 */
 export interface OutputSectionProps {
-  /** 表单。 */
-  form: PromptForm
-  /** store 动作。 */
-  actions: FormActions
+  readonly form: PromptForm
+  readonly actions: FormActions
 }
 
-/**
- * 输出与兜底分组。
- * @param props - 表单与动作。
- * @returns 字段组。
- */
 export function OutputSection({ form, actions }: OutputSectionProps): ReactNode {
   const fields = LIST_FIELDS['fields']
-  // 仅当"选了格式类型"且"说明与它无关"时才提示；没选格式时说明自成一格，是正常用法。
   const shadowed = form.outputFormat !== ''
     && formatSpecStatus(form.outputSpec, form.outputFormat) === 'detached'
-  /** 选择格式类型：同步更新说明里的骨架部分。 */
+
   const pickFormat = (value: OutputFormat): void => {
     actions.setField('outputFormat', value)
     actions.setField('outputSpec', applyFormatChoice(form.outputSpec, value))
   }
+
   return (
     <>
       <Field label="输出格式类型">
         <ChipGroup
+          ariaLabel="输出格式类型"
           options={OUTPUT_FORMAT_OPTIONS}
           value={form.outputFormat}
           onPick={value => pickFormat(value as OutputFormat)}
         />
       </Field>
       {shadowed ? (
-        <p
-          role="status"
-          className={s.captionText}
-        >
-          格式类型已不生效：下面是手写的输出格式说明，它才是最终契约。
-        </p>
+        <div className={s.inlineHintRow}>
+          <p role="status" className={s.captionText}>
+            格式类型已不生效：下面是手写的输出格式说明，它才是最终契约。
+          </p>
+          <SmallButton
+            title="用当前所选格式的默认骨架替换手写说明"
+            className={s.compactButton}
+            onClick={() => actions.setField('outputSpec', resolveSkeleton(form.outputFormat))}
+          >
+            重置骨架
+          </SmallButton>
+        </div>
       ) : null}
       <Field label="输出格式说明">
         <TextArea
           value={form.outputSpec}
           ariaLabel="输出格式说明"
-          placeholder="以 JSON 输出，字段如下：…"
+          placeholder="留空时：有「字段说明」则直接按所选格式生成真字段，否则用默认骨架"
           onChange={value => actions.setField('outputSpec', value)}
         />
       </Field>

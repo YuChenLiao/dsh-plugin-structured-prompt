@@ -200,21 +200,32 @@ if (existsSync(clientEntry)) {
   // 否则"样式搬进 css 文件"就只是源文件换了个地方，实际没有任何东西被注入。
   check('client 产物含样式注入器（构建期 CSS 插件生效）',
     source.includes('data-plugin-css') && source.includes('data-dsh-prompt-panel'))
+  // CSS Modules composes 校验：构建期必须保留基类，否则按钮/下拉/失败文案样式会残废（v0.6.0 回归防线）。
+  for (const [key, base] of [
+    ['primaryButton', 'button'],
+    ['templateSelect', 'button'],
+    ['itemButton', 'button'],
+    ['dangerCaption', 'captionText'],
+  ]) {
+    const ok = new RegExp(`"${key}"\\s*:\\s*"[^"]*_${key}\\s+[^"]*_${base}"`).test(source)
+    check(`client 产物保留 CSS composes 基类（${key} → ${base}）`, ok)
+  }
 }
 
-// 6) 源码保持模块化：单文件行数上限
+// 6) 源码保持模块化：单文件行数上限 + 防腐层架构边界
 const sourceRoot = resolve(PLUGIN_ROOT, 'src')
-/** 递归收集源文件。 */
-function collect(dir) {
+/** 递归收集所有源文件（含 .css / .json 用于产物新鲜度检查）。 */
+function collectAll(dir) {
   const out = []
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry)
-    if (statSync(full).isDirectory()) out.push(...collect(full))
-    else if (/\.tsx?$/.test(entry)) out.push(full)
+    if (statSync(full).isDirectory()) out.push(...collectAll(full))
+    else if (/\.(?:tsx?|css|json)$/.test(entry)) out.push(full)
   }
   return out
 }
-const sources = collect(sourceRoot)
+const allAssets = collectAll(sourceRoot)
+const sources = allAssets.filter(file => /\.tsx?$/.test(file))
 check('源码已拆分为多个模块', sources.length >= 10, `${sources.length} 个文件`)
 const oversized = sources
   .map(file => ({ file: file.slice(PLUGIN_ROOT.length + 1), lines: readFileSync(file, 'utf8').split('\n').length }))
@@ -224,26 +235,43 @@ check(`没有单文件超过 ${MAX_SOURCE_LINES} 行`, oversized.length === 0,
 check('入口文件保持精简（不承载 UI 实现）',
   readFileSync(resolve(sourceRoot, 'client', 'index.ts'), 'utf8').split('\n').length <= 140)
 
-// 7) 本地产物不比源码旧：改了 src 却忘记 build 时，提交出去的 lib 会落后于源码
-//    （而安装方加载的正是 lib）。
-//
-// 按半边划分源码集合：`lib/index.js` 由 host 半边 + shared + 入口决定，`lib/client.js` 由 client
-// 半边 + shared 决定。用"全部源码 vs 单个产物"比会把另一边算进来 —— 只改 host 时 client 产物会被
-// 误判成"没重新构建"（它其实根本没变）。
-//
-// 容差 2 秒：`git checkout` / `merge` 会把工作区文件的 mtime 刷成同一时刻，读写顺序造成的毫秒级
-// 乱序会让严格比较误报"未重建"。真正的落后是"改完源码几分钟内没构建"，容差照样抓得住。
+// 6b) DSH 防腐层架构边界：业务组件目录 `src/components/` 不允许直接调用 DSH 宿主服务/槽位/store 底层，
+//     所有与 DSH 宿主的交互必须收口在 `src/acl/`，以便后续 DSH 破坏性升级集中修理。
+const componentSources = sources.filter(file =>
+  file.slice(PLUGIN_ROOT.length + 1).replace(/\\/g, '/').startsWith('src/components/'))
+const ACL_FORBIDDEN = [
+  { label: '直接读 ctx.get(', pattern: /\b(?:ctx|scoped)\.get\s*\??\.\s*\(/ },
+  { label: '直接调用 ctx.inject(', pattern: /\bctx\.inject\s*\??\.\s*\(/ },
+  { label: '直接触碰 ctx.slots', pattern: /\bctx\.slots\b/ },
+  { label: '直接触碰 ctx.tools', pattern: /\bctx\.tools\b/ },
+  { label: '直接访问 betterSidebar', pattern: /\bbetterSidebar\b/ },
+  { label: '直接访问 sidebarRightTabs/sidebarRight', pattern: /\bsidebarRight(?:Tabs)?\b/ },
+  { label: '绕过防腐层直接调用 defineStore(', pattern: /\bdefineStore\s*[<(]/ },
+]
+const aclViolations = []
+for (const file of componentSources) {
+  const rel = file.slice(PLUGIN_ROOT.length + 1).replace(/\\/g, '/')
+  const text = readFileSync(file, 'utf8')
+    // 剔除注释文本，只检查真实代码语句
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/.*$/gm, '')
+  for (const rule of ACL_FORBIDDEN) {
+    if (rule.pattern.test(text)) aclViolations.push(`${rel}: ${rule.label}`)
+  }
+}
+check('防腐层架构边界：src/components/ 业务代码不直接触碰 DSH 宿主 API（统一走 src/acl/）',
+  aclViolations.length === 0,
+  aclViolations.join('; '))
+
+// 7) 本地产物不比源码旧（包含 .css 与 .json 资源）
 const MTIME_TOLERANCE_MS = 2000
-/** 某个产物对应的源码集合。 */
-const sourcesUnder = (prefixes) => sources.filter((file) => {
+const assetsUnder = (prefixes) => allAssets.filter((file) => {
   const relative = file.slice(PLUGIN_ROOT.length + 1).replace(/\\/g, '/')
   return prefixes.some(prefix => relative.startsWith(prefix))
 })
 const newestOf = (files) => Math.max(...files.map(file => statSync(file).mtimeMs))
-// 按半边划分源码集合：组件拆分后 host 与 client 不再各是一个目录，所以用显式的前缀清单，
-// 而不是"某个目录 vs 某个目录"。
 const HOST_SOURCES = [
-  'src/index.ts',
+  'src/acl/host/',
   'src/shared/',
   'src/components/structured/index.ts',
   'src/components/structured/host/',
@@ -253,6 +281,7 @@ const HOST_SOURCES = [
   'src/components/library/shared/',
 ]
 const CLIENT_SOURCES = [
+  'src/acl/client/',
   'src/client/',
   'src/shared/',
   'src/components/structured/client.ts',
@@ -262,8 +291,8 @@ const CLIENT_SOURCES = [
   'src/components/library/client/',
   'src/components/library/shared/',
 ]
-const hostNewest = newestOf(sourcesUnder(HOST_SOURCES))
-const clientNewest = newestOf(sourcesUnder(CLIENT_SOURCES))
+const hostNewest = newestOf(assetsUnder(HOST_SOURCES))
+const clientNewest = newestOf(assetsUnder(CLIENT_SOURCES))
 for (const entry of HOST_ENTRIES) {
   const file = resolve(PLUGIN_ROOT, 'lib', entry.file)
   const built = existsSync(file) ? statSync(file).mtimeMs : 0

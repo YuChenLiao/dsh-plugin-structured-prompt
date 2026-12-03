@@ -4,7 +4,7 @@
  * 从 `tool.ts` 拆出，让那里只保留"工具定义"（schema、行为、卡片）；这里可以单独被测试
  * 绕过参数校验地调用。
  *
- * 与客户端表单共用 `src/shared/prompt.ts`，因此两个入口的产出必然一致。
+ * 与客户端表单共用 `../shared/prompt.ts`，因此两个入口的产出必然一致。
  */
 import { completeForm } from '../shared/forms.js'
 import { applyFormatChoice } from '../shared/format.js'
@@ -65,9 +65,12 @@ export function buildFromArgs(raw: NarrowedArgs): StructuredPromptValue {
     toolSlots: picked.toolSlots,
     toolGuidance: prefer(asArray('tool_guidance'), base.toolGuidance),
     toolFailure: prefer(asString('tool_failure'), base.toolFailure),
-    // 说明为空时按所选格式更新底座（模板可能带着另一套格式的骨架 + 追加内容）——
-    // 直接复用客户端那一份规则，避免第二份骨架逻辑各自演化。
-    outputSpec: prefer(providedSpec, applyFormatChoice(base.outputSpec, format)),
+    // 说明为空时，仅在底座本身带有自定义/骨架说明时才按新格式同步；底座说明为空时保持空串，
+    // 交由 `renderFormatAndFields` 依据是否有 `fields` 决定输出真字段还是默认骨架。
+    outputSpec: prefer(
+      providedSpec,
+      base.outputSpec.trim() === '' ? '' : applyFormatChoice(base.outputSpec, format),
+    ),
     outputFormat: format,
     languageTone: prefer(asString('language_tone'), base.languageTone),
     fields: prefer(asArray('fields'), base.fields),

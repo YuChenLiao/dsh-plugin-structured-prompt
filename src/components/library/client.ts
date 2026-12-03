@@ -1,48 +1,82 @@
 /**
- * 提示词库组件（client 半边）的槽位注册。
+ * 提示词库组件（client 半边）的槽位注册与侧栏规格。
  *
- * 与结构化组件完全平行：自己的入口按钮（`conversation.input.left`）、自己的弹窗挂载点
- * （`conversation.input.dock`）、**自己的 store 句柄**。两个组件因此在界面上互不干扰 ——
- * 一个的开关、状态与渲染都不经过另一个。
- *
- * 两个注册同样都要声明 `store` 座位（漏声明会让组件拿不到 `useStore`，条目被隔离失效）。
+ * v0.6.0 彻底废除弹窗：
+ *  - 不再注册 `conversation.input.dock` 弹窗槽位；
+ *  - 与结构化表单完全同构：优先挂 `dsh-better-sidebar`，自动降级到 DSH 原生右侧栏 `sidebar.right.pane.tab`；
+ *  - 工具栏入口 `order: 22`（紧跟 20 结构化输入任务、21 任务扩写，消除旧版与 21 的冲突）。
  */
-import type { SendPrompt } from '../../shared/send.js'
-import type { SlotEntry } from '../../shared/slots.js'
+import { createElement } from 'react'
+import { SIDEBAR_TAB_SLOT } from '../../acl/client/slots.js'
+import type { SendPrompt, SidebarSurface, SidebarTabSpec, SlotEntry } from '../../acl/client/types.js'
 import { createLibraryStore } from './client/store.js'
-import { LibraryPanel } from './client/ui/Panel.js'
+import type { LibraryStore } from './client/store.js'
+import { LibraryBetterTab } from './client/ui/BetterTab.js'
+import { LibrarySidebarPanel } from './client/ui/SidebarLibrary.js'
 import { LibraryTrigger } from './client/ui/Trigger.js'
 
+/** better-sidebar 的描述符 id。 */
+export const LIBRARY_BETTER_TAB_ID = 'dsh-plugin-structured-prompt:library'
+
+/** 原生右侧栏的 tab kind。 */
+export const LIBRARY_NATIVE_KIND = 'structured-prompt-library'
+
+/** 原生右侧栏的类型 id（同时是 `sidebar.right.pane.tab` 槽位 key）。 */
+export const LIBRARY_NATIVE_TAB_ID = 'dsh-plugin-structured-prompt/structured-prompt-library'
+
 /**
- * 本组件的槽位注册清单。
- * @param sendPrompt - 把选中的提示词发送进指定会话的宿主回调（与成稿共用同一条链路）。
- * @returns 注册列表。
+ * 构造提示词库的侧栏 tab 规格（交给防腐层 `mountSidebarTab`）。
+ * @param store - 提示词库 store 句柄。
+ * @param send - 会话发送链路。
+ * @returns 侧栏规格。
  */
-export function librarySlotEntries(sendPrompt: SendPrompt): SlotEntry[] {
-  const store = createLibraryStore()
+export function createLibraryTabSpec(store: LibraryStore, send: SendPrompt): SidebarTabSpec {
+  return {
+    betterId: LIBRARY_BETTER_TAB_ID,
+    nativeKind: LIBRARY_NATIVE_KIND,
+    nativeId: LIBRARY_NATIVE_TAB_ID,
+    title: '提示词库',
+    description: '检索公开提示词库，预览、发送或转化为结构化表单',
+    order: 61,
+    renderBetter: sessionId => createElement(LibraryBetterTab, { store, send, sessionId }),
+  }
+}
+
+/**
+ * 提示词库组件的槽位注册清单（无弹窗槽位）。
+ * @param sendPrompt - 发送回调。
+ * @param surface - 侧栏通行面。
+ * @param store - store 句柄。
+ * @returns 槽位注册清单：入口一条 + 原生右侧栏 tab 主体一条。
+ */
+export function librarySlotEntries(
+  sendPrompt: SendPrompt,
+  surface?: SidebarSurface,
+  store?: LibraryStore,
+): SlotEntry[] {
+  const handle = store ?? createLibraryStore()
+  const open = surface === undefined ? undefined : (sessionId?: string) => surface.open(sessionId)
   return [
     {
       name: 'conversation.input.left',
-      // order 与结构化组件相邻：两个按钮并排出现在工具栏里。
-      options: { name: 'conversation.input.left', id: 'prompt-library', order: 21, store },
+      options: {
+        name: 'conversation.input.left',
+        id: 'prompt-library',
+        order: 22,
+        store: handle,
+        ...(open === undefined ? {} : { inject: () => ({ open }) }),
+      },
       component: LibraryTrigger as SlotEntry['component'],
     },
     {
-      name: 'conversation.input.dock',
+      name: SIDEBAR_TAB_SLOT,
       options: {
-        name: 'conversation.input.dock',
-        id: 'prompt-library',
-        order: 11,
-        store,
-        inject: (sessionId: string) => ({
-          /**
-           * 把选中的原文发送进当前会话。
-           * @param prompt - 待发送的原文。
-           */
-          onSend: (prompt: string) => { sendPrompt(sessionId, prompt) },
-        }),
+        name: SIDEBAR_TAB_SLOT,
+        key: LIBRARY_NATIVE_TAB_ID,
+        store: handle,
+        inject: (sessionId: string) => ({ sessionId, send: sendPrompt }),
       },
-      component: LibraryPanel as SlotEntry['component'],
+      component: LibrarySidebarPanel as SlotEntry['component'],
     },
   ]
 }

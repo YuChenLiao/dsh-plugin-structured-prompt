@@ -114,6 +114,7 @@ function text(value: unknown): string {
  */
 function authorOf(record: Record<string, unknown>): string {
   const author = record['author']
+  if (typeof author === 'string') return author
   if (typeof author !== 'object' || author === null) return ''
   return text((author as Record<string, unknown>)['username'])
 }
@@ -180,16 +181,18 @@ export type LibraryStatus = 'idle' | 'searching' | 'ready' | 'failed'
  * 既不进 `PromptForm`、也不经构建器。
  */
 export interface LibraryState {
-  /** 是否已打开本组件的检索弹窗（与另一个组件的开关无关）。 */
-  active: boolean
   /** 搜索框里的查询词。 */
   query: string
   /** 列表请求的状态。 */
   status: LibraryStatus
   /** 命中的条目。 */
   items: LibraryItem[]
-  /** 上游报告的总数；`0` 表示未知（界面据此决定要不要显示"共 N 条"）。 */
+  /** 上游报告的总数；`0` 表示未知。 */
   total: number
+  /** 当前已加载到的页码（从 1 开始）。 */
+  page: number
+  /** 是否正在加载下一页。 */
+  loadingMore: boolean
   /** 列表失败时的说明；成功时为空串。 */
   failure: string
   /** 当前选中的条目 id；空串表示停在列表视图。 */
@@ -203,18 +206,17 @@ export interface LibraryState {
 }
 
 /**
- * 检索弹窗的初始状态。
- *
- * 与表单的 `createEmptyForm()` 对称：store 的初始态由这里给，避免这份字段清单在两处各写一份。
+ * 提示词库侧栏的初始状态。
  * @returns 全新的初始状态。
  */
 export function createLibraryState(): LibraryState {
   return {
-    active: false,
     query: '',
     status: 'idle',
     items: [],
     total: 0,
+    page: 1,
+    loadingMore: false,
     failure: '',
     selectedId: '',
     detail: null,

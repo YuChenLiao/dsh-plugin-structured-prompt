@@ -299,107 +299,110 @@ node --import file:///D:/dsh/deepseek-harness/node_modules/tsx/dist/loader.mjs `
 单文件不超过 **260 行**、客户端入口不超过 **140 行**（都由 `tests/verify-install.mjs` 断言），入口只做装配：
 
 ```text
-src/client/index.ts                   client 聚合入口：槽位注册 + 样式注入（无 UI 实现）
-                                      （**包名入口没有单独的源文件**：它就是 structured 组件入口 ——
-                                       client 半边只认精确包名的装载行，见下文「产物契约」）
-src/components/                       两个组件各自成目录（形态参考 dsh-ops）
-  structured/                         结构化提示词：表单 + 模型可调用的工具
+src/acl/                              DSH 防腐层（Anti-Corruption Layer）：所有与 DSH 宿主交互的唯一边界
+  host/                               服务端宿主适配（工具、路由、LLM、模型投影、子代理）
+    types.ts                          DSH 服务端最小宿主契约（零外部包依赖）
+    runtime.ts                        服务安全读取、effect 托管、工具注册、mountFetchRoutes
+    model.ts                          会话模型投影、默认模型、Session 探测（全 try/catch）
+    llm.ts                            llm.stream 单次补全适配（动态 id + 流内 error 块识别）
+    subagents.ts                      前台委托运行（startActivation 契约 + 旧 start() 兼容 + 双失败 AggregateError）
+    subagents-probe.ts                能力探测、provider 选择（getProvider / 旧 list 兼容）与原型链方法扫描
+    subagents-types.ts                子代理适配层类型（与宿主 SubagentActivation* 同形）
+  client/                             客户端宿主适配（槽位、发送、store、双级侧栏）
+    types.ts                          DSH 客户端最小宿主契约与通用 SidebarTabSpec
+    probe.ts                          可选服务探测与诊断摘要
+    slots.ts                          槽位批量注册与会话 conversation.send（返回 SendResult）
+    store.ts                          defineScopedStore（按 scopeKey 缓存）与独立 useRef eq 记忆槽
+    sidebar-better.ts                 dsh-better-sidebar 通用适配器（三重前置自证）
+    sidebar-native.ts                 DSH 原生右侧栏通用适配器（guide 入口 + 同类 tab 全清理）
+    sidebar.ts                        通用双级侧栏接入器：dsh-better-sidebar → DSH 原生右侧栏
+src/client/index.ts                   client 聚合入口：经防腐层装配双组件侧栏与槽位（无 UI 实现）
+src/components/                       两个独立业务组件（互不 import，且不直接触碰 DSH 宿主 API）
+  structured/                         结构化提示词：侧栏表单 + 模型可调用的工具
     index.ts                          组件 host 入口：inject(['tools']) / Config / apply
-    client.ts                         组件 client 入口：两条槽位注册（入口 + 弹窗）
+    client.ts                         组件 client 入口：侧栏规格 + 工具栏与原生 tab 槽位注册
     host/
       tool.ts                         工具定义（schema + 行为 + 卡片）
       build.ts                        纯构建：已收窄的参数 → 表单 → 提示词
-      args.ts                         参数收窄 / 校验 / 默认值回退
+      args.ts                         参数收窄 / 未知键拒绝 / 默认值回退 / 跨行工具拆分
       parameters.ts                   参数与输出 schema（标准 JSON Schema）
-      subagents.ts                    直投子代理：provider 选择 + 前台 run 的收尾
-      config.ts                       装载行配置（provider 供子代理、assistProvider/assistModel 供单次调用）与 Config schema
-      assist.ts                       自动填充/转化：单次调用（继承会话模型），子代理仅作回退（当前版本不可用）
-      assist-task.ts                  任务扩写：一句话 → 可直接发送的正文（回填输入框）
-      assist-prompt.ts                自动填充的提示词构造（一句话 → 字段）
-      assist-convert-prompt.ts        转化提示词（库里的成品提示词 → 字段，搬运不改写）
-      assist-llm.ts                   单次调用路径（llm.stream）
-      assist-model.ts                 读当前会话正在用的模型（继承，无需配置）
-      assist-input.ts                 JSON 提取、入参收窄、父级 Session 探测（三件纯判断）
+      config.ts                       装载行配置与 Config schema
+      assist.ts                       自动填充/转化路由（保留 LLM 真实报错，直接走 validateFormPatch）
+      assist-task.ts                  任务扩写路由（一句话 → 可直接发送的正文）
+      assist-prompt.ts                自动填充提示词构造
+      assist-convert-prompt.ts        提示词库原文转化提示词构造
+      assist-input.ts                 JSON 围栏/多起点提取与请求体校验
     shared/                           与 client 半边共用的纯逻辑
-      types.ts                        表单与组件状态类型
-      forms.ts                        空白表单、片段补全、导出/导入的版本化文档
+      types.ts                        表单与组件状态类型（含 view 切页与 undoSnapshot）
+      forms.ts                        空白表单、alignToolSlots、validateFormPatch、版本化导出/导入
       prompt.ts                       提示词分段与组装（段落顺序是契约）
-      format.ts                       输出格式语义：骨架表、切换、遮蔽判定
-      tokens.ts                       token 粗略估算（预算提示用）
-      templates.ts                    模板库的加载、形状校验与 id 解析
-      templates.json                  模板数据：单一真源，表单下拉 / 工具枚举 / 黄金样本都取自它
+      format.ts                       输出格式语义：有 fields 时按所选格式直接生成真字段（无占位符）
+      tokens.ts                       按字符桶校准的零依赖 token 估算（中文 ~0.65 / 字）
+      templates.ts                    模板库加载、深拷贝隔离与形状校验
+      templates.json                  模板数据单一真源
     client/
-      store.ts                        会话状态（defineStore 动作表）
-      actions.ts                      组件侧的动作类型（打断循环引用）
-      assist.ts                       自动填充的客户端调用（同源路由，不碰 store）
-      sidebar.ts                      外壳接入链：better-sidebar → 原生右侧栏 → 弹窗
-      sidebar-better.ts               dsh-better-sidebar 后端（注册 tab 类型 / 打开）
-      sidebar-native.ts               宿主原生右侧栏后端（类型注册 / openTab）
-      probe.ts                        服务探测判据（两条后端共用，避免互相 import）
-      sidebar-note.ts                 降级说明文案（把失败阶段翻译成给用户看的一句话）
-      ui/AssistRow.tsx                自动填充那一行（输入 + 触发 + 状态）
-      assist-task.ts                  任务扩写的客户端调用（回填草稿）
+      store.ts                        会话状态（经防腐层 defineScopedStore 建库）
+      actions.ts                      组件侧的动作类型
+      assist-task.ts                  任务扩写客户端调用（支持 AbortController 取消）
       ui/
-        config.ts                     分组与逐条字段的元数据
-        CollapsibleSection.tsx        可折叠分组容器
-        ListEditor.tsx                逐条增删改序
-        ToolPairEditor.tsx            工具名 ↔ 用途配对编辑
-        Preview.tsx                   提示词预览
-        ModalFooter.tsx               底部操作栏
-        Modal.tsx                     弹窗：遮罩 + 尺寸 + 按列定位（位置逻辑全在这里）
-        FormPanel.tsx                 表单本体（标题栏 + 内容区 + 底栏；弹窗与侧栏共用）
-        Panel.tsx                     conversation.input.dock 占用者（表单弹窗 / 降级外壳）
-        SidebarForm.tsx               宿主原生右侧栏 tab 里的表单（外壳由宿主提供）
-        BetterTab.tsx                 dsh-better-sidebar 的 tab 主体（自己从 store 句柄取实例）
-        Trigger.tsx                   conversation.input.left 占用者（入口按钮）
-        TaskTrigger.tsx               conversation.input.left 占用者（任务扩写按钮，无需 store）
-        panel-hooks.ts                扩写请求与「库 → 表单」交接（两个外壳共用一份）
+        config.ts                     分组与逐条字段元数据
+        FormHeader.tsx                顶部「编辑 / 预览（约 N tok）」双切页与必填提示
+        FormPanel.tsx                 侧栏表单本体（编辑/预览切页 + 唯一滚动内容区 + 底栏）
+        ModalFooter.tsx               紧凑底栏（模板 / 导入导出 / 两段确认清空 / 撤销 / 复制发送）
+        Preview.tsx                   全高预览视图（逐段 token 占比条 + 完整成稿）
+        CollapsibleSection.tsx        可折叠分组容器（非空摘要徽标 + 语义化非折叠标题）
+        ListEditor.tsx                逐条增删改序（支持回车追加）
+        ToolPairEditor.tsx            工具名 ↔ 用途配对编辑（窄侧栏自动堆叠卡片）
+        AssistRow.tsx                 自动填充行（支持回车触发）
+        SidebarForm.tsx               原生右侧栏 tab 表单容器
+        BetterTab.tsx                 dsh-better-sidebar tab 薄包装
+        Trigger.tsx                   工具栏「结构化输入任务」入口（常驻承接跨组件交接）
+        TaskTrigger.tsx               工具栏「任务扩写」入口（支持取消与草稿改动防覆盖）
+        panel-hooks.ts                自动填充执行器与会话隔离的「库 → 表单」交接
         sections/                     四个分组各自的字段
           BasicSection.tsx  RulesSection.tsx  ToolsSection.tsx  OutputSection.tsx
-  library/                            提示词库：检索 prompts.chat，宿主代发
+  library/                            提示词库：检索 prompts.chat，宿主代发，纯侧栏面板
     index.ts                          组件 host 入口：无硬依赖 / Config / apply
-    client.ts                         组件 client 入口：两条槽位注册
+    client.ts                         组件 client 入口：侧栏规格 + 工具栏与原生 tab 槽位注册
     host/
-      library.ts                      同源路由：路径 / 方法 / 失败归一，两条只读 GET
-      library-upstream.ts             上游请求与响应工具（fetch 可注入，便于离线断言）
+      library.ts                      同源只读路由（检索 + 分页 + 取全文）
+      library-upstream.ts             上游请求、体积上限与超时/中止分类
       config.ts                       装载行配置（只认 libraryBaseUrl）与 Config schema
     shared/
-      library.ts                      类型、常量与上游响应映射（与表单无耦合）
+      library.ts                      类型、常量与上游响应映射（兼容字符串与对象 author）
     client/
-      store.ts                        检索弹窗自己的会话状态
+      store.ts                        提示词库会话状态（经防腐层 defineScopedStore 建库）
       actions.ts                      组件侧的动作类型
-      library.ts                      检索客户端（只认识同源路径，不认识上游地址）
+      library.ts                      检索客户端（支持分页与取消信号）
       ui/
-        LibraryModal.tsx              弹窗（外壳 / 原文预览 / 请求副作用）
-        LibraryList.tsx               列表视图（搜索行 + 状态行 + 结果列表）
-        Panel.tsx                     conversation.input.dock 占用者（检索弹窗）
-        Trigger.tsx                   conversation.input.left 占用者（入口按钮）
-      TaskTrigger.tsx               conversation.input.left 占用者（任务扩写按钮，无需 store）
-src/shared/                           两个组件共用的部分
-  slots.ts                            槽位注册描述（两个组件的注册清单共用它）
-  send.ts                             把内容发进会话（会话作用域的 conversation.send）
-  assist-bridge.ts                    两个组件之间的一次性补丁交接（库「转化为表单」→ 表单）
-  plugin-context.ts                   消费到的 Cordis 上下文形态（本地声明，不引入宿主包）
-  dsh-client-store.d.ts               DSH store 的本地类型声明（不引入其包）
+        LibraryPanel.tsx              侧栏提示词库本体（列表 / 详情 / 转化为表单 / 发送）
+        LibraryList.tsx               列表视图（回车搜索表单 + @author + 加载更多）
+        LibraryDetail.tsx             详情视图（返回 + 标题/@author + 原文预览）
+        SidebarLibrary.tsx            原生右侧栏 tab 提示词库容器
+        BetterTab.tsx                 dsh-better-sidebar tab 薄包装
+        Trigger.tsx                   工具栏「提示词库」入口（order: 22）
+src/shared/                           两个组件共用的纯共享层（不含 DSH 宿主 API）
+  client-fetch.ts                     同源 HTTP JSON 请求统一封装（超时 + 取消 + 404/JSON 归一）
+  assist-client.ts                    自动填充 / 转化客户端调用（恢复两组件零互引）
+  assist-bridge.ts                    会话隔离的一次性补丁交接（携带 sessionId 与 warnings）
+  dsh-client-store.d.ts               DSH store 的本地类型声明
   ui/
-    panel.css                         全局注入的样式（伪类、滚动条；选择器锚在共享属性上）
+    panel.css                         全局注入样式（焦点环、伪类、滚动条）
     css.d.ts                          样式文件的模块声明
-    panel.module.css                  CSS Modules：组件引用的类 + 三条布局不变量
-    use-dialog-frame.ts               弹窗按「自己所在的列」居中（右侧栏开合时跟随）
+    panel.module.css                  CSS Modules：侧栏布局不变量 + `@container (max-width: 440px)` 窄栏适配
     base.tsx                          TextArea / TextInput / Field / SmallButton / ChipGroup
     clipboard.ts                      剪贴板写入（含 execCommand 降级）
 tools/
-  lib/build.mjs                       构建脚本（tsdown + lightningcss：两个 host 入口、一个 client
-                                      产物，并把样式表编译成注入模块）
-  lib/loader-hook.mjs                 测试用重定向（react / react-dom / 依赖桩）+ .js→.ts 映射
+  lib/build.mjs                       构建脚本（tsdown + lightningcss，保留 CSS Modules composes）
+  lib/loader-hook.mjs                 测试用重定向 + .js→.ts 映射
   lib/store-stub.mjs                  defineStore 的离线实现
-  setup-dev-links.mjs                 开发态依赖链接（.dev-deps/）
+  setup-dev-links.mjs                 开发态依赖链接（.dev-deps/，realpathSync 幂等检查）
   run-tests.mjs                       八套验证的统一入口
 tests/                                 test-prompt / test-golden / test-document / test-tool
                                        / test-registration / test-render / verify-install
   golden/                             提示词格式的契约样本（cases.mjs + 每个用例的 .txt）
-docs/changes/                         每个批次的归档（日期 + 主题命名，不绑版本号）：行为变更、契约影响、以及「评估后决定不做」的方案
-docs/releases/                        发布说明（每个 tag 一份，GitHub release 正文的来源）
+docs/changes/                         每个批次的归档
+docs/releases/                        发布说明
 ```
 
 `src/shared/` 是**两个组件共用的那部分**（槽位注册描述、发送链路、上下文类型、UI 基元）：结构化组件与提示词库组件各自完整，谁也不 import 谁 —— 检索到的是别人的成品文本，不进构建器，这一点在目录上就是可见的。而每个组件内部的 `shared/` 是**该组件两个半边的交汇点**：客户端表单与模型工具都调用同一份 `buildSystemPrompt`，所以两种入口产出的提示词必然一致（`tests/test-tool.mjs` 会逐字比对）。
@@ -443,50 +446,36 @@ window.__ModuleLoader__.load({ id: 'dsh-plugin-structured-prompt', factory: requ
 
 组件形态参考 dsh-ops：一个包、**多条装载行**，每条有自己的 id、`config` 与 `disabled`，所以两个组件能单独开关、单独配置。`lib/index.js`（聚合入口）把两者一次装完，供"只写一条装载行"的组装使用。
 
-槽位注册因此是**六条**：
+槽位注册因此是**五条**（彻底废除弹窗挂载点）：
 
 | 槽位 | 组件 | 职责 |
 | --- | --- | --- |
-| `conversation.input.left`（list） | `structured/client/ui/Trigger.tsx` | 工具栏里的「结构化输入任务」按钮（有 tab 通路时开 tab，否则开弹窗） |
-| `conversation.input.left`（list） | `structured/client/ui/TaskTrigger.tsx` | 工具栏里的「任务扩写」按钮（读输入框草稿 → 扩写 → 回填，不弹窗） |
-| `conversation.input.dock`（list） | `structured/client/ui/Panel.tsx` | 表单弹窗（未打开时不占空间）；没有 tab 通路时是唯一外壳，也是降级兜底 |
-| `sidebar.right.pane.tab`（keyed） | `structured/client/ui/SidebarForm.tsx` | 同一份表单挂在宿主右侧栏 tab 上（键 = 注册的 tab 类型 id） |
-| `conversation.input.left`（list） | `library/client/ui/Trigger.tsx` | 工具栏里的「提示词库」按钮 |
-| `conversation.input.dock`（list） | `library/client/ui/Panel.tsx` | 检索弹窗（未打开时不占空间） |
+| `conversation.input.left`（list） | `structured/client/ui/Trigger.tsx` | 工具栏「结构化输入任务」按钮（`order: 20`，点击打开右侧栏表单，并承接跨组件转化交接） |
+| `conversation.input.left`（list） | `structured/client/ui/TaskTrigger.tsx` | 工具栏「任务扩写」按钮（`order: 21`，读输入框草稿 → 扩写 → 回填） |
+| `sidebar.right.pane.tab`（keyed） | `structured/client/ui/SidebarForm.tsx` | 结构化表单挂在宿主原生右侧栏 tab 上（`dsh-better-sidebar` 不可用时降级生效） |
+| `conversation.input.left`（list） | `library/client/ui/Trigger.tsx` | 工具栏「提示词库」按钮（`order: 22`，点击打开右侧栏提示词库） |
+| `sidebar.right.pane.tab`（keyed） | `library/client/ui/SidebarLibrary.tsx` | 提示词库挂在宿主原生右侧栏 tab 上（`dsh-better-sidebar` 不可用时降级生效） |
 
-tab 主体这一条**无条件注册**：`ctx.slots.inject('sidebar.right.pane.tab', …)` 只在宿主声明了那个槽位时才回调，宿主没有时它就是一个永不触发的等待（与其它槽位同一套语义）。但"开不开 tab"由 `SidebarSurface.open()` 的返回值决定 —— `false` 时入口退回弹窗，弹窗顶部再说明原因。
+所有 DSH 宿主交互（`ctx.slots`、`ctx.tools`、`connection.fetch`、`llm.stream`、`subagents`、`betterSidebar`、`sidebarRightTabs`、`defineStore`）均收口在 `src/acl/` 防腐层中，`src/components/` 业务代码不直接触碰 DSH 宿主 API（由 `tests/verify-install.mjs` 静态守卫）。
 
-四条注册都不可省略 `store` 座位（见上文[槽位注册契约](#槽位注册契约注册测试守住的那条线)），否则组件拿不到 `useStore` 会直接崩溃失效。声明后渲染器按「handle × sessionId」共享同一实例，所以入口的 `open()` 会直接驱动自己的弹窗重渲染——不需要任何跨注册的状态同步，也**不需要两个组件之间同步**：它们互不干涉（拆分前它们挤在同一个条目里、共用一个状态树，两个开关还得互斥）。
-
-模块划分见上文[代码结构](#代码结构)；数据流是单向的，两个组件各一条：
+数据流是单向的，两个组件各自完整、互不 import：
 
 ```text
-structured/client/store.ts ──► ui/Panel.tsx ──► ui/Modal.tsx ──► ui/sections/* ──► shared/ui/base.tsx
-                                 │      │           │
-                                 │      │           └──► ui/ModalFooter.tsx（模板 / 导入导出 / 复制发送）
-                                 │      └──► ui/Trigger.tsx（同一 store 的另一处读写）
-                                 ├──► format.ts（纯函数）◄── PromptForm ── ui/sections/OutputSection.tsx
-                                 └──► ui/SidebarForm.tsx（宿主右侧栏 tab；外壳的位置与尺寸由宿主给）
+src/acl/client/ ──► structured/client/store.ts ──► SidebarForm / BetterTab ──► FormPanel ──► sections/* ──► shared/ui/base.tsx
+                                                  └──► Trigger.tsx（打开侧栏 + 承接 assist-bridge 会话交接）
 
-library/client/store.ts ──► ui/Panel.tsx ──► ui/LibraryModal.tsx ──► client/library.ts
-                              └──► ui/Trigger.tsx                        └──►（同源路由 → 宿主代发）
+src/acl/client/ ──► library/client/store.ts ────► SidebarLibrary / BetterTab ──► LibraryPanel ──► LibraryList / LibraryDetail
+                                                  └──► Trigger.tsx（打开侧栏）           └──► shared/assist-client.ts → assist-bridge.ts
 ```
 
-提示词库那条支线**不在构建器上**：`library/shared/library.ts` 与表单类型没有耦合，检索到的原文既不进 `PromptForm`、也不经 `buildSystemPrompt`，因此黄金样本（25 条）与它无关 —— 这正是"检索结果不走规范检测"在代码结构上的落点。
+提示词库那条支线**不在构建器上**：`library/shared/library.ts` 与表单类型没有耦合，检索到的原文既不进 `PromptForm`、也不经 `buildSystemPrompt`，只有用户主动点击「转化为表单」时才经由共享层 `assist-bridge.ts` 做一次性会话隔离交接。
 
-### 表单为什么挂在右侧栏 tab 上（弹窗只作降级）
+### 为什么彻底废除弹窗，改为双级侧栏 + 防腐层
 
-弹窗定位在真机上修不干净，三层原因都实测过，**别重走**：
+弹窗定位在真机上存在三层结构性问题（基准不是视口、祖先 `transform` 改写包含块、右侧栏开合触发二次测量锁死）。v0.6.0 将结构化表单与提示词库**全部**迁移为右侧栏 tab 并彻底废除弹窗：
 
-1. 基准不是视口，而是**弹窗所在的那一列**（右侧栏开合会改列宽）；
-2. 要取「第一个够宽的祖先」（宽于视口 30%）：取「第一个比视口窄的」会命中工具栏/浮层（现象是空会话正常、一有对话就偏右），取「最宽的」会命中上层偏右的包裹层；
-3. `position: fixed` 的**包含块未必是视口** —— 祖先带 `transform` 时 `left` 会被叠加一次（实测 `left: 0` 渲染成 `rect.left = 280`），所以 `use-dialog-frame` 还要量出原点补偿。
-
-于是外壳换掉：表单本体 `FormPanel.tsx` 挂到侧栏，位置与尺寸交给宿主，插件不再测量。
-
-**后端按优先级取第一个能用的**（`sidebar.ts`）：`dsh-better-sidebar`（`ctx.betterSidebar`，这台机器上真正在用的侧栏，表单与文件树/编辑器并列）→ 宿主原生右侧栏（`sidebar.right.pane.tab`）→ 弹窗。后到的 better-sidebar 会**撤掉**已经挂上的原生类型（`nativeDispose`），否则同一份表单会在两套 tab 体系里各出现一次；它的 tab 主体不是插槽组件、拿不到 `useStore` 座位，所以 `createStructuredInputStore` 按 `scopeKey` 缓存实例，两处 `create` 拿到的是同一份状态。
-
-**接入必须顺序无关** —— 第一版在 `apply()` 里用 `ctx.get('sidebarRightTabs')` 探测一次就定生死，真机结果是"出来的还是弹窗"（服务提供方可能后于本插件 apply）。现在每条后端都有三条路：apply 期探测（早到就立即接）→ `ctx.inject([...], …)` 等它出现 → 真正打开时再探一次。老宿主什么都没有时 `open()` 返回 `false`，入口退回弹窗并在顶部写明原因（`data-degrade-note`，含三个服务各自的可见性）；服务在但 `openTab` 抛错同样返回 `false`，错误只进日志、不抛给点击处理器。
+- **双级侧栏链路**（`src/acl/client/sidebar.ts`）：优先 `dsh-better-sidebar` → 自动降级 DSH 原生右侧栏（`sidebarRightTabs` + `sidebarRight`）；若 `dsh-better-sidebar` 中该 tab 被用户禁用，会自动回退原生右侧栏；若两者均不可用，点击入口按钮直接给出可读提示而非静默失效；
+- **防腐层解耦**（`src/acl/host/` + `src/acl/client/`）：DSH 版本迭代频繁，将所有宿主接口声明、能力探测与生命周期托管隔离在 `src/acl/`，后续宿主 API 发生破坏性变更时只需集中修复防腐层。
 
 ### 为什么不用另外两个候选挂载点
 

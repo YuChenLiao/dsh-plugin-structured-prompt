@@ -1,56 +1,72 @@
 /**
- * 提示词预览：把最终成稿摊开，并在折叠标题上给出**预算**（字数 / 估算 token），展开后
- * 列出逐段占用 —— 提示词是要发出去的，用户需要知道它大概会占多少上下文、哪一段最吃。
+ * 提示词全高预览视图（方案 A：顶部「编辑 / 预览」双切页的预览页）。
  *
- * 用 `<details>` 而不是自建展开状态 —— 原生元素自带键盘可达性与展开语义，
- * 而这里不需要把展开状态存进 store。
- *
- * token 是**估算**（见 `shared/tokens.ts` 的说明），只用于判断"是不是太长了"。
- *
- * 样式在 CSS Modules 里（`shared/ui/panel.module.css`）。
+ * 与旧版埋在表单底部且限高 260px 的 `<details>` 不同，这里直接占满侧栏内容区：
+ *  - 顶部汇总字数、估算 token 数与必填校验状态；
+ *  - 逐段 token 占比条（一眼看出哪一段最吃上下文）；
+ *  - 完整成稿正文（无嵌套滚动）。
  */
 import type { ReactNode } from 'react'
 import type { PromptSection } from '../../shared/prompt.js'
 import { estimateTokens } from '../../shared/tokens.js'
+import { SmallButton } from '../../../../shared/ui/base.js'
 import s from '../../../../shared/ui/panel.module.css'
 
-/** 预览区的 props。 */
 export interface PreviewProps {
-  /** 已构建的提示词。 */
-  prompt: string
-  /** 分段结果，用于逐段占用。 */
-  sections: readonly PromptSection[]
+  readonly prompt: string
+  readonly sections: readonly PromptSection[]
+  readonly missing: readonly string[]
+  readonly onBackToEdit: () => void
 }
 
-/**
- * 提示词预览。
- * @param props - 已构建的提示词与分段结果。
- * @returns 可折叠的预览元素。
- */
-export function Preview({ prompt, sections }: PreviewProps): ReactNode {
+export function Preview({ prompt, sections, missing, onBackToEdit }: PreviewProps): ReactNode {
   const total = estimateTokens(prompt)
-  const title = prompt === ''
-    ? '预览已构建的提示词'
-    : `预览已构建的提示词（${prompt.length} 字 · 约 ${total} tokens）`
+
+  if (prompt === '') {
+    return (
+      <div data-preview-pane="" className={s.previewEmpty}>
+        <p className={s.captionText}>
+          尚未填写内容（至少填写「身份」与「目标」即可生成结构化提示词）。
+        </p>
+        <SmallButton title="回到编辑页填写表单" onClick={onBackToEdit}>
+          ← 返回编辑
+        </SmallButton>
+      </div>
+    )
+  }
+
   return (
-    <details className={s.previewDetails}>
-      <summary className={s.previewSummary}>{title}</summary>
+    <div data-preview-pane="" className={s.previewPane}>
+      <div className={s.previewSummaryBar}>
+        <span className={s.previewMeta}>
+          {`${prompt.length} 字 · 约 ${total} tokens · ${sections.length} 段`}
+        </span>
+        {missing.length > 0 ? (
+          <span className={s.dangerInline}>{`还差必填：${missing.join('、')}`}</span>
+        ) : null}
+      </div>
+
       {sections.length === 0 ? null : (
         <ul className={s.previewList}>
           {sections.map((section) => {
-            const tokens = estimateTokens(section.body)
-            const percent = total === 0 ? 0 : Math.round((tokens / total) * 100)
+            const tokens = estimateTokens(`# ${section.title}\n${section.body}`)
+            const percent = total === 0 ? 0 : Math.min(100, Math.round((tokens / total) * 100))
             return (
-              <li key={section.title}>
-                {`${section.title}：${tokens} tokens（${percent}%）`}
+              <li key={section.title} className={s.previewItem}>
+                <div className={s.previewItemRow}>
+                  <span>{section.title}</span>
+                  <span className={s.previewItemCount}>{`${tokens} tok (${percent}%)`}</span>
+                </div>
+                <div className={s.previewBarTrack} aria-hidden="true">
+                  <div className={s.previewBarFill} style={{ width: `${percent}%` }} />
+                </div>
               </li>
             )
           })}
         </ul>
       )}
-      <pre className={s.previewPre}>
-        {prompt === '' ? '（尚未填写身份与目标）' : prompt}
-      </pre>
-    </details>
+
+      <pre data-preview-text="" className={s.previewPreFull}>{prompt}</pre>
+    </div>
   )
 }

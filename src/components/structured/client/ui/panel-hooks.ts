@@ -1,37 +1,27 @@
 /**
- * 表单外壳（弹窗 / 侧栏 tab）共用的副作用。
+ * 结构化表单的共享副作用：自动填充执行器 + 会话隔离的「库 → 表单」交接。
  *
- * 拆出来的理由很实在：表单本体只有一份，挂在两个外壳里 —— 弹窗（`Modal.tsx`）与侧栏 tab
- * （`SidebarForm.tsx` / `BetterTab.tsx`）。"扩写请求"与"库 → 表单交接"两件事与外壳无关，复制
- * 一份迟早会走偏（一处改了序号防护、另一处没改），所以抬进这里。
- *
- * 两者都是**副作用**，因此留在容器层而不是 `FormPanel`：表单本体只渲染状态，不碰网络，
- * 也不订阅跨组件的交接。
+ * v0.6.0 升级：
+ *  - 网络调用统一指向共享层 `src/shared/assist-client.ts`（恢复两组件零互引）；
+ *  - `commitAssistResult` 自动展开补丁涉及的折叠分组；
+ *  - 抽出纯函数 `applyFormPatchOffer`，严格按 `sessionId` 过滤（防止多会话串写），
+ *    保留 `warnings` 并自动打开/聚焦表单侧栏 tab。
  */
 import { useEffect } from 'react'
+import type { SidebarOpenResult } from '../../../../acl/client/types.js'
 import type { AssistState, PromptForm } from '../../shared/types.js'
 import type { FormActions } from '../actions.js'
-import { requestAssist } from '../assist.js'
-import type { AssistResult } from '../assist.js'
+import { requestAssist } from '../../../../shared/assist-client.js'
+import type { AssistResult } from '../../../../shared/assist-client.js'
 import { onFormPatch } from '../../../../shared/assist-bridge.js'
+import type { FormPatchOffer } from '../../../../shared/assist-bridge.js'
+import { sectionsTouchedBy } from '../store.js'
 
-/**
- * 揭示表单的入口。
- *
- * 返回 `false` 表示当前没有可用通路（例如宿主的 tab 没开成），调用方自己退回弹窗 ——
- * 于是"降级"是一行返回值，而不是两个组件各写一套判断。
- * @param sessionId - 目标会话（`dsh-better-sidebar` 的后端要靠它定位 tab）。
- */
-export type Reveal = (sessionId?: string) => boolean
+/** 打开/聚焦侧栏表单的通路。 */
+export type OpenSidebar = (sessionId?: string) => SidebarOpenResult
 
-/** 扩写请求的序号，按会话记：两个外壳同时挂载时共用一个计数，慢响应才不会盖掉新的一次。 */
 const assistSeq = new Map<string, number>()
 
-/**
- * 取下一次扩写的序号。
- * @param sessionId - 会话标识；无会话时用空串（同一份"根"计数）。
- * @returns 递增后的序号。
- */
 export function nextAssistSeq(sessionId: string | undefined): number {
   const key = sessionId ?? ''
   const next = (assistSeq.get(key) ?? 0) + 1
@@ -39,62 +29,40 @@ export function nextAssistSeq(sessionId: string | undefined): number {
   return next
 }
 
-/**
- * 某个结果是否仍然是最新一次请求的。
- * @param sessionId - 会话标识。
- * @param seq - 该请求发起时取到的序号。
- * @returns 仍然最新则为 `true`。
- */
 export function isLatestAssist(sessionId: string | undefined, seq: number): boolean {
   return assistSeq.get(sessionId ?? '') === seq
 }
 
 /**
- * 把一次成功的扩写结果落进表单。
- *
- * 三件事的顺序有讲究：只合并模型给到的字段（`mergeForm`，不是整表替换）、清掉"套用模板"标记
- * （扩写不是模板套用）、再把成功状态写进去（顺带清掉上一次的 error）。
+ * 把一次成功的扩写结果落进表单并自动展开涉及的折叠分组。
  * @param actions - store 动作。
- * @param value - 宿主返回的补丁与告警。
+ * @param value - 补丁与告警。
  */
 export function commitAssistResult(actions: FormActions, value: AssistResult): void {
   actions.mergeForm(value.patch)
   actions.setAppliedTemplate('')
+  actions.expandSections(sectionsTouchedBy(value.patch))
   actions.patchAssist({ status: 'done', error: '', warnings: [...value.warnings] })
 }
 
-/** 扩写执行器的入参。 */
 export interface AssistRunnerOptions {
-  /** 当前表单（随请求一起发，避免把用户已填的字段冲掉）。 */
   readonly form: PromptForm
-  /** 扩写状态。 */
   readonly assist: AssistState
-  /** store 动作。 */
   readonly actions: FormActions
-  /** 会话标识；无会话时无法发请求。 */
   readonly sessionId: string | undefined
 }
 
-/** 可注入的请求实现与序号器具（离线测试用）。 */
 export interface AssistSeams {
-  /** 发请求的实现，默认走同源路由。 */
   readonly request?: typeof requestAssist
-  /** 取号，默认按会话递增。 */
   readonly nextSeq?: (sessionId: string | undefined) => number
-  /** 判断"是否仍是最新一次"，默认查同一份计数。 */
   readonly latest?: (sessionId: string | undefined, seq: number) => boolean
 }
 
 /**
- * 跑一次扩写，把结果落进表单。
- *
- * 三重防护（与库检索同一套手法）：进行中不再发、内容为空不发、序号不符的响应直接丢弃。
- * 抽成纯函数（而不是只在 hook 里）是为了让这三条能被离线断言 —— 它们全是"坏掉之后仍然全绿"
- * 的高危路径：SSR 跑不到 effect，也点不了按钮。
+ * 跑一次自动填充，把结果落进表单（进行中不重发、空需求不发、旧序号丢弃）。
  * @param actions - store 动作。
- * @param options - 表单、扩写状态、动作与会话标识。
- * @param seams - 可注入的请求实现与序号器具。
- * @returns 请求结束（含被丢弃）时 resolve 的 Promise。
+ * @param options - 表单与会话信息。
+ * @param seams - 可注入的测试接缝。
  */
 export function runAssist(
   actions: FormActions,
@@ -104,15 +72,12 @@ export function runAssist(
   const request = seams.request ?? requestAssist
   const nextSeq = seams.nextSeq ?? nextAssistSeq
   const latest = seams.latest ?? isLatestAssist
-  // 进行中不再发：防连点。
   if (assist.status === 'running') return Promise.resolve()
   const brief = assist.brief.trim()
-  // 空需求不发；无会话无处发。
   if (brief === '' || sessionId === undefined) return Promise.resolve()
   const mine = nextSeq(sessionId)
   actions.patchAssist({ status: 'running', error: '', warnings: [] })
   return request({ action: 'expand', brief, current: form }, sessionId).then((result) => {
-    // 序号不符：慢响应不该覆盖新的一次。
     if (!latest(sessionId, mine)) return
     if (!result.ok) {
       actions.patchAssist({ status: 'failed', error: result.error })
@@ -122,14 +87,6 @@ export function runAssist(
   })
 }
 
-/**
- * 把「请宿主扩写一次」包成一个可点的回调。
- *
- * 序号按**会话**记在模块级，而不是组件内的 ref：弹窗与侧栏 tab 可能同时挂载，各自一个 ref
- * 就等于两个发起者互不知情，慢的那次会盖掉新的一次。
- * @param options - 表单、扩写状态、动作与会话标识。
- * @returns 触发一次扩写的回调。
- */
 export function useAssistRunner(options: AssistRunnerOptions): () => void {
   return () => {
     void runAssist(options.actions, options)
@@ -137,21 +94,46 @@ export function useAssistRunner(options: AssistRunnerOptions): () => void {
 }
 
 /**
- * 接收提示词库交过来的字段补丁（"转化为表单"）。
- *
- * 用一次性事件而不是共享状态：收不到就丢掉，不留下需要清理的残留。
- * @param actions - store 动作。
- * @param reveal - 揭示表单的入口；缺省时直接打开弹窗。
- * @param sessionId - 目标会话（转交给 `reveal`）。
+ * 处理一条来自提示词库的「转化为表单」交接载荷（纯逻辑，便于离线断言）。
+ * @param actions - 当前会话的 store 动作。
+ * @param offer - 交接载荷（必须带 `sessionId`）。
+ * @param sessionId - 当前订阅者所属的会话标识。
+ * @param open - 打开侧栏表单 tab 的回调。
+ * @returns `true` 表示命中当前会话并已消费；`false` 表示不属于当前会话。
  */
-export function useFormPatch(actions: FormActions, reveal?: Reveal, sessionId?: string): void {
-  useEffect(() => onFormPatch((patch) => {
-    actions.mergeForm(patch)
-    // 转化结果不是"套用模板"：套用标记要清掉，否则场景条会声称表单来自某套内置模板。
-    actions.setAppliedTemplate('')
-    actions.patchAssist({ status: 'done', error: '', warnings: [] })
-    // 侧栏接管时关掉弹窗，避免两份外壳同屏（`active` 只有弹窗这条路会写）。
-    if (reveal !== undefined && reveal(sessionId)) actions.close()
-    else actions.open()
-  }), [actions, reveal, sessionId])
+export function applyFormPatchOffer(
+  actions: FormActions,
+  offer: FormPatchOffer,
+  sessionId: string | undefined,
+  open?: OpenSidebar,
+): boolean {
+  if (sessionId === undefined || offer.sessionId !== sessionId) return false
+  actions.mergeForm(offer.patch)
+  actions.setAppliedTemplate('')
+  actions.setView('edit')
+  actions.expandSections(sectionsTouchedBy(offer.patch))
+  actions.patchAssist({
+    status: 'done',
+    error: '',
+    warnings: [...offer.warnings],
+  })
+  open?.(sessionId)
+  return true
+}
+
+/**
+ * 在常驻会话入口（`StructuredInputTrigger`）上订阅跨组件交接事件。
+ * @param actions - 当前会话的 store 动作。
+ * @param open - 打开侧栏表单的通路。
+ * @param sessionId - 当前会话标识。
+ */
+export function useFormPatch(
+  actions: FormActions,
+  open?: OpenSidebar,
+  sessionId?: string,
+): void {
+  useEffect(
+    () => onFormPatch(offer => applyFormPatchOffer(actions, offer, sessionId, open)),
+    [actions, open, sessionId],
+  )
 }

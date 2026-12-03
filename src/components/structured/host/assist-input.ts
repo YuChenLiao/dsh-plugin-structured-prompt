@@ -1,27 +1,21 @@
 /**
- * 自动填充的**输入解析**：模型输出的 JSON 提取、入参收窄、父级 Session 探测。
+ * 自动填充的**输入解析**：模型输出 JSON 提取与请求体校验。
  *
- * 从 `assist.ts` 拆出来（单文件行数上限），也因为这三件事都是**纯判断**，可以脱离网络与宿主
- * 单独断言 —— 而它们恰好是最容易静默出错的地方（提取太松会把错误藏起来、收窄漏了会让未知键
- * 混进提示词、父级判据漏了会把内部异常抛给用户）。
+ * v0.6.0 加固：
+ *  - `extractJsonObject` 优先提取 ```` ```json ```` 代码围栏，并循环扫描所有 `{` 尝试配对解析，
+ *    不再因为前言里出现 `{`（例如提及 `{{变量}}`）就提前放弃；
+ *  - `narrowCurrent` 复用 `matchesShape`，严格校验 `toolPolicy` / `outputFormat` 枚举；
+ *  - `parseAssistRequest` 对 `sessionId` 做 trim、拒绝未知 `action`、给 `convert.source` 加 413 上限。
  */
-import { FIELD_SHAPES } from '../shared/forms.js'
+import { FIELD_SHAPES, matchesShape } from '../shared/forms.js'
 import type { PromptForm } from '../shared/types.js'
+export { findSession, isSessionLike } from '../../../acl/host/model.js'
 
-/**
- * 从模型输出里提取**第一个完整的** JSON 对象。
- *
- * 模型常把 JSON 包在 ```json 围栏里、或在前后加一句话；也可能先给示例、再给正式答案。
- * 所以按括号配对扫描（跳过字符串里的花括号与转义），取第一个闭合的对象 —— 而不是"第一个 `{`
- * 到最后一个 `}`"（那会把两段 JSON 拼成一段坏 JSON，报错还误导人）。
- *
- * **不做任何启发式修补**：修补过的 JSON 会把错误藏起来。
- * @param text - 模型输出。
- * @returns 解析出的对象；找不到或解析失败时为 `undefined`。
- */
-export function extractJsonObject(text: string): unknown {
-  const start = text.indexOf('{')
-  if (start < 0) return undefined
+/** `convert` 原文请求体的硬上限（字符），防超大请求打爆内存。 */
+const CONVERT_MAX_REQUEST_CHARS = 200_000
+
+/** 从指定 `{` 起点按括号配对尝试解析一个 JSON 对象。 */
+function tryParseObjectAt(text: string, start: number): Record<string, unknown> | undefined {
   let depth = 0
   let inString = false
   let escaped = false
@@ -40,68 +34,50 @@ export function extractJsonObject(text: string): unknown {
     if (depth > 0) continue
     try {
       const parsed: unknown = JSON.parse(text.slice(start, index + 1))
-      return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? parsed : undefined
+      if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>
+      }
     } catch {
       return undefined
     }
+    return undefined
   }
   return undefined
 }
 
 /**
- * Session 的鸭子类型判据：`subagents.start` 会往父级上 `append`，所以"能 append"是最小充分特征。
+ * 从模型输出中提取第一个合法的 JSON 对象。
  *
- * 不判这一条的话，探测可能拿回快照 / scope / 数组 —— 那时子代理启动会抛
- * `parent.append is not a function`，而这条错误会原样回给用户（等于让人看天书）。
- * @param value - 候选值。
- * @returns 是否像一个 Session。
+ * 先尝试提取 ```json / ``` 代码围栏内部，若未命中则逐个扫描文本中的 `{` 尝试括号配对解析。
+ * 不做任何启发式 JSON 修补，避免掩盖语法错误。
+ * @param text - 模型输出。
+ * @returns 解析出的普通对象；找不到或解析失败时为 `undefined`。
  */
-export function isSessionLike(value: unknown): boolean {
-  return typeof value === 'object' && value !== null
-    && typeof (value as { append?: unknown }).append === 'function'
-}
-
-/**
- * 按 id 探测取出 Session（不同 DSH 版本的取法不同，这里逐个试）。
- *
- * 只认通过 {@link isSessionLike} 的返回值：拿不到合格的父级就返回 `undefined`，由调用方报 409
- * —— 绝不把一个"看起来非空"的对象当 Session 传下去。
- * @param ctx - 会话服务的持有者（`ctx.get('sessions')` 的来源）。
- * @param sessionId - 目标会话。
- * @returns Session；取不到时为 `undefined`。
- */
-export function findSession(
-  ctx: { readonly get?: (name: string) => unknown },
-  sessionId: string,
-): unknown {
-  const sessions = ctx.get?.('sessions') as Record<string, unknown> | undefined
-  if (sessions === undefined) return undefined
-  for (const name of ['get', 'byId', 'find', 'resolve']) {
-    const fn = sessions[name]
-    if (typeof fn !== 'function') continue
-    const value = (fn as (id: string) => unknown).call(sessions, sessionId)
-    if (isSessionLike(value)) return value
+export function extractJsonObject(text: string): Record<string, unknown> | undefined {
+  const fenceRegex = /```(?:json)?\s*([\s\S]*?)```/gi
+  let fenceMatch: RegExpExecArray | null
+  while ((fenceMatch = fenceRegex.exec(text)) !== null) {
+    const body = (fenceMatch[1] ?? '').trim()
+    const brace = body.indexOf('{')
+    if (brace >= 0) {
+      const parsed = tryParseObjectAt(body, brace)
+      if (parsed !== undefined) return parsed
+    }
   }
-  // 会话作用域上下文上可能挂着 session 本体。
-  const scope = typeof sessions['scope'] === 'function'
-    ? (sessions['scope'] as (id: string) => Record<string, unknown> | undefined).call(sessions, sessionId)
-    : undefined
-  const owned = scope?.['session']
-  if (isSessionLike(owned)) return owned
-  const viaGet = typeof scope?.['get'] === 'function'
-    ? (scope['get'] as (name: string) => unknown).call(scope, 'session')
-    : undefined
-  return isSessionLike(viaGet) ? viaGet : undefined
+
+  let cursor = text.indexOf('{')
+  while (cursor >= 0) {
+    const parsed = tryParseObjectAt(text, cursor)
+    if (parsed !== undefined) return parsed
+    cursor = text.indexOf('{', cursor + 1)
+  }
+  return undefined
 }
 
 /**
- * 按 {@link FIELD_SHAPES} 的键白名单收窄入参。
- *
- * `as Partial<PromptForm>` 只是类型断言，运行期什么都不检查：不认识的键会被拼进提示词（可以
- * 伪造"已有内容"），键数也没有上限。这里按字段清单过滤 —— 顺带把"字段清单只有一份"从出参
- * 贯彻到入参。
- * @param raw - 请求里的 `current`（形状未知）。
- * @returns 只含已知字段且类型正确的部分。
+ * 按 {@link FIELD_SHAPES} 严格收窄表单当前值（用于回传给模型参考）。
+ * @param raw - 请求里的 `current`。
+ * @returns 只含已知字段且通过形状/枚举校验的部分。
  */
 export function narrowCurrent(raw: unknown): Partial<PromptForm> {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
@@ -110,55 +86,37 @@ export function narrowCurrent(raw: unknown): Partial<PromptForm> {
   for (const [key, shape] of Object.entries(FIELD_SHAPES)) {
     const value = record[key]
     if (value === undefined) continue
-    if (shape === 'string[]') {
-      if (Array.isArray(value) && value.every(item => typeof item === 'string')) narrowed[key] = value
-      continue
-    }
-    if (typeof value === 'string') narrowed[key] = value
+    if (!matchesShape(value, shape)) continue
+    narrowed[key] = Array.isArray(value) ? [...value] : value
   }
   return narrowed as Partial<PromptForm>
 }
 
-/** 一次请求的两种动作：`expand`（一句话 → 字段）、`convert`（现成提示词 → 字段）。 */
 export type AssistAction = 'expand' | 'convert'
 
-/** 请求体解析成功后的入参。 */
 export interface AssistRequest {
-  /** 动作。 */
   readonly action: AssistAction
-  /** `expand`：用户那句话。`convert` 时为空串。 */
   readonly brief: string
-  /** `convert`：提示词库里的原文。`expand` 时为空串。 */
   readonly source: string
-  /** `convert`：条目标题（可为空串）。 */
   readonly title: string
-  /** 会话标识（两条路都要：模型从会话继承，子代理要父级）。 */
   readonly sessionId: string
-  /** 表单当前值（只有 `expand` 用得上）。 */
   readonly current: Partial<PromptForm>
 }
 
-/** 解析失败时给可展示的原因与状态码。 */
 export interface AssistRequestFailure {
-  /** 可直接展示的原因。 */
   readonly error: string
-  /** HTTP 状态码。 */
   readonly status: number
 }
 
-/** 解析结果。 */
 export type ParsedAssistRequest =
   | { readonly ok: true; readonly request: AssistRequest }
   | { readonly ok: false; readonly failure: AssistRequestFailure }
 
 /**
- * 解析并校验请求体。
- *
- * 两种动作的必填项不同（`expand` 要一句话、`convert` 要原文），所以校验分开写 ——
- * 统一要求"都非空"会让另一条路永远走不通。
- * @param request - 浏览器请求。
- * @param limits - 长度上限（由 `assist.ts` 传入，避免重复定义常量）。
- * @returns 合法时给出入参，否则给出可展示的失败。
+ * 解析并校验自动填充 / 转化请求体。
+ * @param request - Fetch Request。
+ * @param limits - 长度上限。
+ * @returns 校验结果。
  */
 export async function parseAssistRequest(
   request: Request,
@@ -170,9 +128,15 @@ export async function parseAssistRequest(
   } catch {
     return { ok: false, failure: { error: '请求体不是 JSON', status: 400 } }
   }
-  const record = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>
-  const action: AssistAction = record['action'] === 'convert' ? 'convert' : 'expand'
-  const sessionId = typeof record['sessionId'] === 'string' ? record['sessionId'] : ''
+  const record = (typeof body === 'object' && body !== null && !Array.isArray(body) ? body : {}) as Record<string, unknown>
+
+  const rawAction = record['action']
+  if (rawAction !== undefined && rawAction !== 'expand' && rawAction !== 'convert') {
+    return { ok: false, failure: { error: `不支持的 action：${String(rawAction)}`, status: 400 } }
+  }
+  const action: AssistAction = rawAction === 'convert' ? 'convert' : 'expand'
+
+  const sessionId = typeof record['sessionId'] === 'string' ? record['sessionId'].trim() : ''
   if (sessionId === '') {
     return { ok: false, failure: { error: '缺少 sessionId', status: 400 } }
   }
@@ -181,6 +145,9 @@ export async function parseAssistRequest(
     const source = typeof record['source'] === 'string' ? record['source'] : ''
     if (source.trim() === '') {
       return { ok: false, failure: { error: '没有可转化的原文', status: 400 } }
+    }
+    if (source.length > CONVERT_MAX_REQUEST_CHARS) {
+      return { ok: false, failure: { error: `原文太长（上限 ${CONVERT_MAX_REQUEST_CHARS} 字）`, status: 413 } }
     }
     return {
       ok: true,

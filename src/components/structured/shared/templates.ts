@@ -35,12 +35,14 @@ interface RawTemplate {
 function toTemplateFields(fields: Record<string, unknown>, id: string): Partial<PromptForm> {
   const patch: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(fields)) {
-    const shape = (FIELD_SHAPES as Record<string, string | undefined>)[key]
-    if (shape === undefined) throw new Error(`template "${id}": unknown form field "${key}"`)
+    if (!Object.hasOwn(FIELD_SHAPES, key)) {
+      throw new Error(`template "${id}": unknown form field "${key}"`)
+    }
+    const shape = FIELD_SHAPES[key as keyof PromptForm]
     if (!matchesShape(value, shape)) {
       throw new Error(`template "${id}": field "${key}" is not ${shape}`)
     }
-    patch[key] = value
+    patch[key] = Array.isArray(value) ? [...value] : value
   }
   return patch as Partial<PromptForm>
 }

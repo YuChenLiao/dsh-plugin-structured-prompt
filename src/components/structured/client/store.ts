@@ -1,110 +1,135 @@
 /**
  * 结构化提示词组件的会话状态（client 半边）。
  *
- * 两个槽位注册共用**本组件自己的** store 句柄：入口按钮（`conversation.input.left`）切换开关，
- * 弹窗（`conversation.input.dock`）按开关渲染。实例由 Slot 渲染器按「handle × sessionId」缓存，
- * 因此两处共享同一实例，不需要跨注册的状态同步。提示词库有它自己的 store（见
- * `components/library/client/store.ts`），两者不再共用一个状态树。
+ * 通过 `src/acl/client/store.ts` 的 `defineScopedStore` 建库，按 `scopeKey` 缓存实例，
+ * 保证入口按钮、原生右侧栏 tab、better-sidebar tab 共享同一份会话状态。
  *
- * 工具名与用途**按索引配对**（`callableTools[i]` ↔ `toolSlots[i]`），所以增删必须
- * 成对操作；`addTool` / `removeTool` 是唯一的成对入口，避免两个数组长度错位。
+ * v0.6.0 升级：
+ *  - 彻底废除弹窗后移除 `open`/`close` 与 `active`；
+ *  - 新增 `setView('edit' | 'preview')`、`expandSections`、`undo`；
+ *  - `setForm` / `mergeForm` / `setItem` 自动对齐 `toolSlots` 长度，根治手动工具用途输入失效；
+ *  - 破坏性覆盖前自动记录 `undoSnapshot`，支持一键撤销。
  */
-import { defineStore } from '@deepseek-ai/dsh-client-store'
-import type { StoreHandle, StoreInstance } from '@deepseek-ai/dsh-client-store'
-import type { AssistState, ListFieldKey, PromptForm, StructuredState } from '../shared/types.js'
-import { completeForm, createEmptyForm } from '../shared/forms.js'
+import type { StoreHandle } from '@deepseek-ai/dsh-client-store'
+import { defineScopedStore } from '../../../acl/client/store.js'
+import type {
+  AssistState,
+  FormView,
+  ListFieldKey,
+  PromptForm,
+  StructuredState,
+} from '../shared/types.js'
+import { alignToolSlots, completeForm, createEmptyForm } from '../shared/forms.js'
 
-/**
- * 初始会话状态。
- *
- * 默认只展开「基础信息」，其余三组折叠 —— 避免表单一打开就铺满屏幕。
- * @returns 全新的初始状态。
- */
 function emptyState(): StructuredState {
   return {
-    active: false,
+    view: 'edit',
     form: createEmptyForm(),
     collapsed: ['rules', 'tools', 'output'],
     appliedTemplate: '',
     assist: { brief: '', status: 'idle', error: '', warnings: [] },
+    undoSnapshot: null,
   }
 }
 
-/** store 的动作表：`draft` 之外的参数会原样暴露给组件。 */
+/** 判断表单是否含任何非空内容（空白表单覆盖前不必占快照）。 */
+function hasFormContent(form: PromptForm): boolean {
+  return form.role.trim() !== ''
+    || form.goal.trim() !== ''
+    || form.background.trim() !== ''
+    || form.successCriteria.trim() !== ''
+    || form.rules.some(x => x.trim() !== '')
+    || form.forbidden.some(x => x.trim() !== '')
+    || form.toolPolicy !== ''
+    || form.callableTools.some(x => x.trim() !== '')
+    || form.toolGuidance.some(x => x.trim() !== '')
+    || form.toolFailure.trim() !== ''
+    || form.outputSpec.trim() !== ''
+    || form.outputFormat !== ''
+    || form.languageTone.trim() !== ''
+    || form.fields.some(x => x.trim() !== '')
+    || form.fallback.trim() !== ''
+    || form.examples.trim() !== ''
+}
+
+function snapshotOf(form: PromptForm): PromptForm {
+  return completeForm(form)
+}
+
+/** 推算一次补丁涉及哪些可折叠分组（自动展开让用户直接看到写入的内容）。 */
+export function sectionsTouchedBy(patch: Partial<PromptForm>): string[] {
+  const touched: string[] = []
+  if ((patch.rules?.length ?? 0) > 0 || (patch.forbidden?.length ?? 0) > 0) touched.push('rules')
+  if (
+    (patch.toolPolicy !== undefined && patch.toolPolicy !== '')
+    || (patch.callableTools?.length ?? 0) > 0
+    || (patch.toolGuidance?.length ?? 0) > 0
+    || (patch.toolFailure !== undefined && patch.toolFailure.trim() !== '')
+  ) touched.push('tools')
+  if (
+    (patch.outputFormat !== undefined && patch.outputFormat !== '')
+    || (patch.outputSpec !== undefined && patch.outputSpec.trim() !== '')
+    || (patch.languageTone !== undefined && patch.languageTone.trim() !== '')
+    || (patch.fields?.length ?? 0) > 0
+    || (patch.fallback !== undefined && patch.fallback.trim() !== '')
+    || (patch.examples !== undefined && patch.examples.trim() !== '')
+  ) touched.push('output')
+  return touched
+}
+
 export interface StructuredActions {
-  /** 打开表单弹窗。 */
-  open(draft: StructuredState): void
-  /** 关闭表单弹窗（表单内容保留，便于再次进入）。 */
-  close(draft: StructuredState): void
-  /** 整表替换（模板填充 / JSON 导入 —— 未给的字段会被清成空）。 */
+  setView(draft: StructuredState, view: FormView): void
   setForm(draft: StructuredState, form: Partial<PromptForm>): void
-  /**
-   * 按字段合并（自动填充用）。
-   *
-   * 与 {@link setForm} 的区别是**只覆盖给定的键**：模型只补了 
-ole/goal 时，用户已经填好的
-   * 其它字段必须原样留着 —— 用 setForm 会把它们清空（那是模板填充/导入的语义，不是补全的）。
-   */
   mergeForm(draft: StructuredState, patch: Partial<PromptForm>): void
-  /** 写入单个字段；值的类型由字段名推导。 */
   setField<K extends keyof PromptForm>(draft: StructuredState, key: K, value: PromptForm[K]): void
-  /** 数组字段追加一条。 */
   addItem(draft: StructuredState, key: ListFieldKey, value: string): void
-  /** 数组字段改写第 index 条。 */
   setItem<K extends ListFieldKey>(draft: StructuredState, key: K, index: number, value: string): void
-  /** 数组字段删除第 index 条。 */
   removeItem(draft: StructuredState, key: ListFieldKey, index: number): void
-  /** 数组字段上下移动（delta 为 -1 或 1）。 */
   moveItem(draft: StructuredState, key: ListFieldKey, index: number, delta: number): void
-  /** 追加一行工具（工具名与用途成对追加，保持索引对齐）。 */
   addTool(draft: StructuredState): void
-  /** 删除第 index 行工具（两个数组同步删除）。 */
   removeTool(draft: StructuredState, index: number): void
-  /** 切换分组折叠状态。 */
   toggleSection(draft: StructuredState, id: string): void
-  /** 记录当前表单套用了哪套模板；空串表示不是模板套用状态（导入、手填都算）。 */
+  expandSections(draft: StructuredState, ids: readonly string[]): void
   setAppliedTemplate(draft: StructuredState, id: string): void
-  /** 改写自动填充的那句话需求。 */
   setAssistBrief(draft: StructuredState, brief: string): void
-  /** 局部更新自动填充的状态（开始 / 结果 / 失败都经它落下）。 */
   patchAssist(draft: StructuredState, patch: Partial<AssistState>): void
-  /** 清空表单，回到空白状态。 */
+  undo(draft: StructuredState): void
   reset(draft: StructuredState): void
 }
 
-/** 本组件 store 的句柄类型。 */
 export type StructuredInputStore = StoreHandle<StructuredState, StructuredActions>
 
 /**
- * 声明结构化提示词的 store。
- *
- * **同一 `scopeKey` 只造一个实例**。槽位渲染器本来就按「handle × sessionId」缓存实例，所以
- * 槽位之间天然共享；但侧栏（`dsh-better-sidebar` 的 tab 主体）不是槽位 —— 它只能自己
- * `handle.create(sessionId)`，而 `defineStore` 的 `create` 刻意不去重（"instance uniqueness
- * per key is the caller's responsibility"）。不在这里缓存的话，侧栏 tab 与入口按钮会各拿一份
- * 状态：侧栏里改了表单、弹窗里看不到，「库 → 表单」的补丁也会落进没人显示的那一份。
- *
- * **这份缓存不做淘汰**，两个理由：
- *  1. 淘汰等于让某个还挂着的界面悄悄改用另一份实例（状态分裂比内存泄漏严重得多）；
- *  2. 没有 `persist`，一个实例只是几十个字段的普通对象，一个会话一条的代价可以忽略。
- *
- * 与宿主语义的已知差异：会话作用域彻底死亡时，宿主会丢弃自己的实例（`clearPersisted`），而缓存
- * 仍留着那份对象 —— 同一个 `scopeKey` 再来会拿到"旧状态"。会话 id 不重复，所以这只发生在热重载
- * 后的同 id 重连；真要用到 `persist` 之前，得先在这里补上按作用域释放的路径。
- * @returns store 句柄，写集覆盖整表替换、字段写入、数组条目增删改序与分组折叠。
+ * 声明结构化提示词的会话 store（经防腐层按 `scopeKey` 去重缓存）。
+ * @returns store 句柄。
  */
 export function createStructuredInputStore(): StructuredInputStore {
-  const base = defineStore<StructuredState, StructuredActions>({
+  return defineScopedStore<StructuredState, StructuredActions>({
     init: emptyState,
     actions: {
-      open: (draft) => { draft.active = true },
-      close: (draft) => { draft.active = false },
-      setForm: (draft, form) => { draft.form = completeForm(form) },
-      mergeForm: (draft, patch) => { Object.assign(draft.form, patch) },
-      setField: (draft, key, value) => { draft.form[key] = value },
+      setView: (draft, view) => { draft.view = view },
+      setForm: (draft, form) => {
+        if (hasFormContent(draft.form)) draft.undoSnapshot = snapshotOf(draft.form)
+        draft.form = completeForm(form)
+      },
+      mergeForm: (draft, patch) => {
+        if (hasFormContent(draft.form)) draft.undoSnapshot = snapshotOf(draft.form)
+        Object.assign(draft.form, patch)
+        draft.form.toolSlots = alignToolSlots(draft.form.callableTools, draft.form.toolSlots)
+      },
+      setField: (draft, key, value) => {
+        draft.form[key] = value
+        if (key === 'callableTools' || key === 'toolSlots') {
+          draft.form.toolSlots = alignToolSlots(draft.form.callableTools, draft.form.toolSlots)
+        }
+      },
       addItem: (draft, key, value) => { draft.form[key].push(value) },
       setItem: (draft, key, index, value) => {
-        if (index < 0 || index >= draft.form[key].length) return
+        if (index < 0) return
+        if (key === 'toolSlots' && index < draft.form.callableTools.length) {
+          draft.form.toolSlots = alignToolSlots(draft.form.callableTools, draft.form.toolSlots)
+        }
+        if (index >= draft.form[key].length) return
         draft.form[key][index] = value
       },
       removeItem: (draft, key, index) => {
@@ -121,40 +146,41 @@ export function createStructuredInputStore(): StructuredInputStore {
       },
       addTool: (draft) => {
         draft.form.callableTools.push('')
-        draft.form.toolSlots.push('')
+        draft.form.toolSlots = alignToolSlots(draft.form.callableTools, draft.form.toolSlots)
       },
       removeTool: (draft, index) => {
         const count = draft.form.callableTools.length
         if (index < 0 || index >= count) return
         draft.form.callableTools.splice(index, 1)
-        draft.form.toolSlots.splice(index, 1)
+        draft.form.toolSlots = alignToolSlots(draft.form.callableTools, [
+          ...draft.form.toolSlots.slice(0, index),
+          ...draft.form.toolSlots.slice(index + 1),
+        ])
       },
       toggleSection: (draft, id) => {
         const at = draft.collapsed.indexOf(id)
         if (at >= 0) draft.collapsed.splice(at, 1)
         else draft.collapsed.push(id)
       },
+      expandSections: (draft, ids) => {
+        if (ids.length === 0) return
+        const drop = new Set(ids)
+        draft.collapsed = draft.collapsed.filter(id => !drop.has(id))
+      },
       setAppliedTemplate: (draft, id) => { draft.appliedTemplate = id },
       setAssistBrief: (draft, brief) => { draft.assist.brief = brief },
       patchAssist: (draft, patch) => { Object.assign(draft.assist, patch) },
+      undo: (draft) => {
+        if (draft.undoSnapshot === null) return
+        draft.form = snapshotOf(draft.undoSnapshot)
+        draft.undoSnapshot = null
+        draft.appliedTemplate = ''
+      },
       reset: (draft) => {
+        if (hasFormContent(draft.form)) draft.undoSnapshot = snapshotOf(draft.form)
         draft.form = createEmptyForm()
-        // 清空是「回到空白」：套用标记必须一起走，否则界面会继续声称表单来自某套模板。
         draft.appliedTemplate = ''
       },
     },
   })
-  /** scopeKey → 实例（空串代表无会话的根作用域）。 */
-  const instances = new Map<string, StoreInstance<StructuredState, StructuredActions>>()
-  return {
-    spec: base.spec,
-    create(scopeKey) {
-      const key = scopeKey ?? ''
-      const hit = instances.get(key)
-      if (hit !== undefined) return hit
-      const made = base.create(scopeKey)
-      instances.set(key, made)
-      return made
-    },
-  }
 }

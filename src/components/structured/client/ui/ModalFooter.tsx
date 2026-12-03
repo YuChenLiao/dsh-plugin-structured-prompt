@@ -1,80 +1,95 @@
 /**
- * 底部操作栏。
+ * 底部操作栏（适配窄侧栏，稳定紧凑布局）。
  *
- * 布局：左侧是表单级工具（模板、导入、导出、清空），右侧是本插件的主要动作
- * ——「复制」（把成稿放进剪贴板）与「发送」（作为一条用户消息投递进当前会话）。
- *
- * 关闭不在这里：标题栏的 `×` 与 Esc 已经覆盖，底部再放一个只是重复。
- *
- * 样式在 CSS Modules 里（`shared/ui/panel.module.css`）；禁用态的视觉由 `.button:disabled`
- * 与 `.primaryButton:disabled` 承担，不在组件里算 opacity。
+ * v0.6.0 升级：
+ *  - 「清空」改为两段式确认（首次点变为「确认清空？」，3 秒后自动复位），防止误触清空 17 个字段；
+ *  - 支持一键「撤销」（清空 / 套用模板 / 导入 / 自动填充 / 库转化后可立即撤回）；
+ *  - 发送态禁用防连点，支持 `notice` 显示「已发送 / 已复制 / 已导出 / 失败原因」。
  */
+import { useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, ReactNode, RefObject } from 'react'
 import type { PromptForm } from '../../shared/types.js'
 import type { FormActions } from '../actions.js'
 import { SmallButton } from '../../../../shared/ui/base.js'
 import { TEMPLATES, findTemplate } from '../../shared/templates.js'
+import { sectionsTouchedBy } from '../store.js'
 import s from '../../../../shared/ui/panel.module.css'
 
 /** 底部操作栏的一次性提示。 */
 export interface Notice {
-  /** `ok` 用次要文字色，`failed` 用错误色。 */
   readonly kind: 'ok' | 'failed'
-  /** 提示文案。 */
   readonly text: string
 }
 
-/** 底部操作栏的 props。 */
+const CONFIRM_RESET_MS = 3000
+
 export interface ModalFooterProps {
-  /** store 动作（清空与模板填充）。 */
-  actions: FormActions
-  /** 导出回调。 */
-  onExport: () => void
-  /** 点击导入：交给隐藏的 file input。 */
-  onImportClick: () => void
-  /** 隐藏的 file input 引用（`useRef<T>(null)` 在 React 19 的类型里是 `RefObject<T | null>`）。 */
-  importRef: RefObject<HTMLInputElement | null>
-  /** file input 变更回调。 */
-  onImportChange: (event: ChangeEvent<HTMLInputElement>) => void
-  /** 复制成稿到剪贴板。 */
-  onCopy: () => void
-  /** 一次性提示（复制结果、导入结果）；无提示时为 `null`。 */
-  notice: Notice | null
-  /** 把成稿投递进当前会话。 */
-  onSend: () => void
-  /** 成稿是否可用（身份与目标已填）。 */
-  canSend: boolean
+  readonly actions: FormActions
+  readonly canUndo: boolean
+  readonly onUndo: () => void
+  readonly onExport: () => void
+  readonly onImportClick: () => void
+  readonly importRef: RefObject<HTMLInputElement | null>
+  readonly onImportChange: (event: ChangeEvent<HTMLInputElement>) => void
+  readonly onCopy: () => void
+  readonly notice: Notice | null
+  readonly onSend: () => void
+  readonly canSend: boolean
+  readonly sending: boolean
+  readonly onAppliedTemplate?: (label: string) => void
 }
 
-/**
- * 底部操作栏。
- * @param props - 动作与状态。
- * @returns 底部栏元素。
- */
 export function ModalFooter({
-  actions, onExport, onImportClick, importRef, onImportChange, onCopy, notice, onSend, canSend,
+  actions,
+  canUndo,
+  onUndo,
+  onExport,
+  onImportClick,
+  importRef,
+  onImportChange,
+  onCopy,
+  notice,
+  onSend,
+  canSend,
+  sending,
+  onAppliedTemplate,
 }: ModalFooterProps): ReactNode {
+  const [confirmReset, setConfirmReset] = useState(false)
+  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (resetTimer.current !== null) clearTimeout(resetTimer.current)
+  }, [])
+
+  const handleResetClick = (): void => {
+    if (!confirmReset) {
+      setConfirmReset(true)
+      if (resetTimer.current !== null) clearTimeout(resetTimer.current)
+      resetTimer.current = setTimeout(() => setConfirmReset(false), CONFIRM_RESET_MS)
+      return
+    }
+    if (resetTimer.current !== null) clearTimeout(resetTimer.current)
+    setConfirmReset(false)
+    actions.reset()
+  }
+
   return (
     <div className={s.modalFoot}>
-      <div className={s.footerRow}>
+      <div className={s.footerTools}>
         <select
-          // 宽度上限是必要的：**选项文本本身**带了场景说明，不加约束时最长的选项会把这一行撑开、
-          // 把导入/导出/清空挤下去；收起时宽度受限，展开的列表里仍能看到完整文案。
-          // （下面的 `title` 不是展示路径 —— 浏览器不据此渲染 option 提示，它只是辅助技术的兜底；
-          // 场景的展示靠选项文本本身。）
           className={s.templateSelect}
           value=""
           title="用内置模板填充表单"
           aria-label="用内置模板填充表单"
           onChange={(event) => {
-            // 解析走 `findTemplate`（与 host 侧、`Panel` 同一处），不在这里另查一次表 ——
-            // 否则"再加一层模板来源"时，用户唯一能选模板的入口不会跟着变。
             const picked = findTemplate(event.target.value)
             event.target.value = ''
             if (picked === undefined) return
-            actions.setForm(picked.build() as Partial<PromptForm>)
-            // 套用标记只驱动界面上的场景条，不参与提示词构建（见 `StructuredState`）。
+            const built = picked.build()
+            actions.setForm(built as Partial<PromptForm>)
             actions.setAppliedTemplate(picked.id)
+            actions.expandSections(sectionsTouchedBy(built))
+            onAppliedTemplate?.(picked.label)
           }}
         >
           <option value="">模板…</option>
@@ -84,7 +99,13 @@ export function ModalFooter({
             </option>
           ))}
         </select>
-        <SmallButton title="从 JSON 导入表单（也接受无版本号的旧导出文件）" onClick={onImportClick}>导入</SmallButton>
+        <SmallButton
+          title="从 JSON 导入表单（也接受无版本号的旧导出文件）"
+          className={s.compactButton}
+          onClick={onImportClick}
+        >
+          导入
+        </SmallButton>
         <input
           ref={importRef}
           type="file"
@@ -92,11 +113,32 @@ export function ModalFooter({
           hidden
           onChange={onImportChange}
         />
-        <SmallButton title="导出当前表单为 JSON（含 schema 版本号）" onClick={onExport}>导出</SmallButton>
-        <SmallButton title="清空全部字段" onClick={() => actions.reset()}>清空</SmallButton>
+        <SmallButton
+          title="导出当前表单为 JSON（含 schema 版本号）"
+          className={s.compactButton}
+          onClick={onExport}
+        >
+          导出
+        </SmallButton>
+        <SmallButton
+          title={confirmReset ? '再次点击将清空全部字段（清空后仍可撤销）' : '清空全部字段'}
+          className={confirmReset ? `${s.compactButton} ${s.dangerButton}` : s.compactButton}
+          onClick={handleResetClick}
+        >
+          {confirmReset ? '确认清空？' : '清空'}
+        </SmallButton>
+        {canUndo ? (
+          <SmallButton
+            title="撤销上一次清空、模板套用、导入或填充操作"
+            className={s.compactButton}
+            onClick={onUndo}
+          >
+            撤销
+          </SmallButton>
+        ) : null}
       </div>
 
-      <div className={s.footerRow}>
+      <div className={s.footerPrimary}>
         {notice === null ? null : (
           <span
             role="status"
@@ -115,11 +157,11 @@ export function ModalFooter({
         <button
           type="button"
           className={s.primaryButton}
-          disabled={!canSend}
-          title={canSend ? '把提示词投递进当前会话' : '身份与目标为必填'}
+          disabled={!canSend || sending}
+          title={canSend ? '把提示词投递进当前会话（Ctrl/Cmd + Enter）' : '身份与目标为必填'}
           onClick={onSend}
         >
-          发送
+          {sending ? '发送中…' : '发送'}
         </button>
       </div>
     </div>

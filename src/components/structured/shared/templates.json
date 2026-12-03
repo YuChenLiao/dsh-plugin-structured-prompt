@@ -57,13 +57,10 @@
         "outputFormat": "json",
         "languageTone": "简洁直接，中文，不写客套话。",
         "fields": [
-          "severity: \"blocker\" | \"major\" | \"minor\"",
-          "file: string",
-          "line: number",
-          "problem: string",
-          "suggestion: string"
+          "summary: string  // 总体结论；无法获取改动时在此说明原因",
+          "issues: Array<{ severity: \"blocker\" | \"major\" | \"minor\", file: string, line: number, problem: string, suggestion: string }>"
         ],
-        "fallback": "若无法获取完整改动内容，返回空数组并在 summary 中说明原因。"
+        "fallback": "若无法获取完整改动内容，issues 返回空数组并在 summary 中说明原因。"
       }
     },
     {
@@ -83,7 +80,8 @@
         "toolPolicy": "auto",
         "outputFormat": "json",
         "fields": [
-          "records: object[]  // 每条记录一条"
+          "records: object[]  // 每条记录一条",
+          "missing: string[]  // 原文中缺失的字段名，没有则空数组"
         ],
         "fallback": "字段在原文中缺失时填 null，并在 missing 数组中列出字段名。禁止编造。"
       }
