@@ -1,0 +1,89 @@
+name: Publish to npm
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: npm-publish
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  publish:
+    name: Publish package from main
+    runs-on: ubuntu-latest
+    # 仅允许正式 Release（非 draft / 非 prerelease）或在 main 分支上手动触发
+    if: >-
+      (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          # 拉取完整提交历史以便核验 Release tag 是否严格落在 origin/main 分支上
+          fetch-depth: 0
+
+      - name: Verify commit belongs to main branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD refs/remotes/origin/main; then
+            echo "::error::Refusing to publish: HEAD ($(git rev-parse --short HEAD)) is not on origin/main."
+            exit 1
+          fi
+          echo "Verified: HEAD ($(git rev-parse --short HEAD)) is on origin/main."
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          # 不传 registry-url，避免生成空的 _authToken 干扰 npm OIDC Trusted Publishing
+          node-version: '24'
+
+      - name: Ensure npm supports Trusted Publishing (OIDC >= 11.5.1)
+        shell: bash
+        run: |
+          set -euo pipefail
+          node -e '
+            const { execSync } = require("node:child_process");
+            const ver = execSync("npm -v", { encoding: "utf8" }).trim();
+            const [maj, min, pat] = ver.split(".").map(Number);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log("Current npm version:", ver, ok ? "(OK)" : "(upgrading)");
+            if (!ok) execSync("npm install -g npm@latest", { stdio: "inherit" });
+          '
+          npm -v
+
+      - name: Verify package metadata and prebuilt artifacts
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs");
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.private) throw new Error("package.json has private: true");
+            if (!pkg.version) throw new Error("package.json missing version");
+            if (process.env.EVENT_NAME === "release") {
+              const expected = "v" + pkg.version;
+              if (process.env.RELEASE_TAG !== expected) {
+                throw new Error(`Release tag (${process.env.RELEASE_TAG}) does not match package.json (${expected})`);
+              }
+            }
+            for (const f of ["lib/structured.js", "lib/library.js", "lib/client.js", "cordis.patch.yml", "README.md"]) {
+              if (!fs.existsSync(f)) throw new Error(`Missing required publish artifact: ${f}`);
+            }
+            console.log(`Package verified: ${pkg.name}@${pkg.version}`);
+          '
+
+      - name: Publish to npm via Trusted Publishing (OIDC)
+        shell: bash
+        run: npm publish --provenance --access public --registry https://registry.npmjs.org
