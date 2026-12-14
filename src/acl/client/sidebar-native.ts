@@ -23,6 +23,10 @@ export interface NativeTabRecord {
 /** 宿主原生右侧栏操作面最小面。 */
 export interface NativeRightService {
   openTab(kind: string): void
+  /** DSH 0.3.x：当前主列显示的会话快照（undefined 表示没有可见会话）。 */
+  readonly mounted?: { getSnapshot?: () => unknown }
+  /** DSH 0.3.x 具体 controller 的按会话 tab 读取入口。 */
+  tabsIn?(sessionId: string): readonly NativeTabRecord[]
   active?(): NativeTabRecord | undefined
   list?(): readonly NativeTabRecord[]
   tabs?(): readonly NativeTabRecord[]
@@ -79,6 +83,7 @@ export function registerNativeType(
     priority: 'extension',
     title: () => spec.title,
     guide: [{
+      id: spec.nativeId,
       order: spec.order,
       title: () => spec.title,
       description: () => spec.description,
@@ -102,10 +107,12 @@ export function registerNativeType(
  * 关闭宿主原生右侧栏里所有匹配该 `nativeKind` 的已打开 tab（防止反注册后变成「内容不可用」空壳）。
  * @param services - 原生服务对。
  * @param nativeKind - tab kind。
+ * @param sessionId - 可选目标会话；0.3.x 可借此用 `tabsIn()` 关闭非激活/后台 tab。
  */
 export function closeNativeTabsOfKind(
   services: NativeSidebarServices | undefined,
   nativeKind: string,
+  sessionId?: string,
 ): void {
   const right = services?.right
   if (right === undefined || typeof right.close !== 'function') return
@@ -118,6 +125,16 @@ export function closeNativeTabsOfKind(
       }
     }
   }
+  let mountedSession: unknown
+  try {
+    mountedSession = typeof right.mounted?.getSnapshot === 'function'
+      ? right.mounted.getSnapshot()
+      : undefined
+  } catch {
+    mountedSession = undefined
+  }
+  const targetSession = sessionId ?? (typeof mountedSession === 'string' ? mountedSession : undefined)
+  if (targetSession !== undefined) collect(right.tabsIn?.(targetSession))
   collect(right.list?.())
   collect(right.tabs?.())
   const active = right.active?.()
@@ -139,5 +156,12 @@ export function closeNativeTabsOfKind(
  * @param spec - tab 规格。
  */
 export function openNative(services: NativeSidebarServices, spec: SidebarTabSpec): void {
-  services.right.openTab(spec.nativeKind)
+  const right = services.right
+  if (typeof right.mounted?.getSnapshot === 'function') {
+    const mountedSession = right.mounted.getSnapshot()
+    if (mountedSession === undefined || mountedSession === null) {
+      throw new Error('当前没有可见会话，无法打开原生右侧栏')
+    }
+  }
+  right.openTab(spec.nativeKind)
 }

@@ -35,8 +35,8 @@ export interface FetchRouteSpec {
   readonly methods: readonly ('GET' | 'POST')[]
   /** 诊断标签（挂进 `scoped.effect`）。 */
   readonly label: string
-  /** 是否需要宿主预先缓冲请求体（含 `POST` 时默认 `'buffered'`）。 */
-  readonly requestBody?: 'buffered' | 'stream'
+  /** 是否需要宿主预先缓冲请求体（含 `POST` 时默认 `'buffered'`，未指定时也用 `'buffered'`）。 */
+  readonly requestBody?: 'buffered' | 'streaming'
   /**
    * 路由处理器。
    * @param request - Fetch Request。

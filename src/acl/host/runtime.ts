@@ -107,7 +107,7 @@ interface ConnectionFetchFace {
  * 统一处理：
  *  - 缺 `ctx.inject` 或 `scoped.effect` 时记录日志并跳过（绝不留下无法回收的孤立路由）；
  *  - 使用 `register.call(fetchFace, ...)` 保留 `this`；
- *  - POST 路由默认声明 `requestBody: 'buffered'`；
+ *  - 路由未显式指定时默认声明 `requestBody: 'buffered'`（0.2.x / 0.3.x 都接受，GET/HEAD 忽略 body）；
  *  - 外层 `try/catch` 兜底，防止未捕获异常泄出裸 500。
  * @param ctx - 宿主外层上下文。
  * @param specs - 路由规格列表。
@@ -128,7 +128,7 @@ export function mountFetchRoutes(ctx: HostContext, specs: readonly FetchRouteSpe
       return
     }
     for (const spec of specs) {
-      const requestBody = spec.requestBody ?? (spec.methods.includes('POST') ? 'buffered' : 'stream')
+      const requestBody = spec.requestBody ?? 'buffered'
       const route = {
         path: spec.path,
         methods: [...spec.methods],

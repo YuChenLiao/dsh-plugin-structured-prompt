@@ -6,7 +6,7 @@
  *  - 路由经 `mountFetchRoute` 注册（自动 `scoped.effect` + `register.call` + `requestBody: 'buffered'`）。
  */
 import { generateText, resolveLlmService } from '../../../acl/host/llm.js'
-import { findSession, resolveModelRoute } from '../../../acl/host/model.js'
+import { findAgent, resolveModelRoute } from '../../../acl/host/model.js'
 import { jsonResponse, mountFetchRoute } from '../../../acl/host/runtime.js'
 import { probeSubagents, resolveProviderName, runForeground } from '../../../acl/host/subagents.js'
 import type { HostContext, LookupContext } from '../../../acl/host/types.js'
@@ -149,7 +149,7 @@ export async function runRewriteTask(
       const reason = llmError ?? lookup.reason ?? 'llm 服务不可用'
       return { error: `单次模型调用失败：${reason}`, status: 502 }
     }
-    const parent = findSession(contexts, sessionId)
+    const parent = findAgent(contexts, sessionId)
     if (parent === undefined) return { error: '取不到当前会话，无法启动子代理', status: 409 }
     let providerName: string
     try {

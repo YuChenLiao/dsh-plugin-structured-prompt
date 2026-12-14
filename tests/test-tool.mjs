@@ -138,9 +138,10 @@ const delegateText = [
 ].map(value => String(value ?? '')).join(' ')
 // `delegate` 在当前 DSH 版本不可用（`subagents.start` 未暴露给插件），描述必须把这件事说在前
 // 面 —— 否则模型会照描述去走一条断掉的路，然后判定整个工具没价值。
-check('delegate 描述钉住「可选」与 list()/start() 能力前提，且不含默认/优先措辞',
+check('delegate 描述钉住「可选」与 startActivation()/getProvider() 能力前提，且不含默认/优先措辞',
   delegateText.startsWith('Optional')
-  && delegateText.includes('list()')
+  && delegateText.includes('startActivation()')
+  && delegateText.includes('getProvider()')
   && delegateText.includes('start()')
   && !/\balways\b|\bby default\b|\bprefer\b|\buse it first\b/i.test(delegateText),
   delegateText.slice(0, 160))
@@ -1518,8 +1519,8 @@ const assistAllBad = await assistModule.runAssist(
 check('模型输出全被丢弃时返回 502（不落一个空表单）',
   'error' in assistAllBad && assistAllBad.status === 502, JSON.stringify(assistAllBad))
 
-// 父级必须是 Session（能 append）：拿回一个没有 append 的对象要判成"取不到"走 409 ——
-// 否则子代理启动会抛 `parent.append is not a function`，用户看到的是天书。
+// 旧宿主回退路径的 Session 鸭子类型（能 append）：拿回一个没有 append 的对象要判成
+// "取不到"走 409 —— 0.3.x 主路径已改走 agents.get，回归见 17a。
 const assistNotSession = await assistModule.runAssist(
   {
     get: name => (name === 'subagents'
@@ -2308,6 +2309,248 @@ const signal = new AbortController().signal
     outcome.output === '旧契约输出' && calls[0].name === 'spawn',
     JSON.stringify(outcome))
 }
+
+// ---- 17) DSH 0.2.x / 0.3.x 向后兼容（参考 comfyui-workbench 的能力探测 + 回退模式）----
+
+// 17a) 子代理 parent：0.3.x 用活跃 Agent，旧宿主回退 Session。
+const compatAgent = { id: 's1', tag: 'agent' }
+const compatSession = { id: 's1', append: () => {} }
+const agentAndSessionCtx = {
+  get: name => {
+    if (name === 'agents') return { get: id => (id === 's1' ? compatAgent : undefined) }
+    if (name === 'sessions') return { get: () => compatSession }
+    return undefined
+  },
+}
+check('兼容：findAgent 优先 agents.get（0.3.x）',
+  assistModelModule.findAgent([agentAndSessionCtx], 's1') === compatAgent)
+check('兼容：没有 agents 服务的旧宿主回退 Session',
+  assistModelModule.findAgent(
+    [{ get: name => (name === 'sessions' ? { get: () => compatSession } : undefined) }],
+    's1',
+  ) === compatSession)
+check('兼容：agents.get 存在但没有活跃 Agent 时不拿 Session 冒充',
+  assistModelModule.findAgent([{
+    get: name => {
+      if (name === 'agents') return { get: () => undefined }
+      if (name === 'sessions') return { get: () => compatSession }
+      return undefined
+    },
+  }], 's1') === undefined)
+
+let modernParent
+const modernSubagents = {
+  getProvider: () => ({ name: 'spawn' }),
+  startActivation: async (spec) => {
+    modernParent = spec.parent
+    return {
+      childId: 'compat-child',
+      name: 'agent-compat',
+      result: Promise.resolve({
+        stopReason: 'completed',
+        output: [{ type: 'text', text: '{"role":"现代协议"}' }],
+      }),
+      dispose: async () => {},
+    }
+  },
+}
+const modernAgent = { id: 's1', tag: 'modern-agent' }
+const modernAssist = await assistModule.runAssist(
+  {
+    get: name => {
+      if (name === 'llm') {
+        return { stream: () => { throw new Error('llm down') } }
+      }
+      if (name === 'subagents') return modernSubagents
+      if (name === 'agents') return { get: id => (id === 's1' ? modernAgent : undefined) }
+      if (name === 'sessions') return { get: () => compatSession }
+      return undefined
+    },
+  },
+  new Request('http://x/', {
+    method: 'POST',
+    body: JSON.stringify({ brief: '做个审查', sessionId: 's1' }),
+  }),
+  { assistProvider: 'fallback-provider', assistModel: 'fallback-model' },
+)
+check('兼容：自动填充子代理回退把活跃 Agent 作为 parent',
+  'patch' in modernAssist && modernAssist.via === 'subagent' && modernParent === modernAgent,
+  JSON.stringify({ parent: modernParent, result: modernAssist }))
+
+// 17b) modelSelection：0.3.x getProjections 优先，旧 stateOf 仅在回退路径调用。
+const projectionCtxModern = {
+  get: name => {
+    if (name === 'sessions') return { get: () => compatSession }
+    if (name === 'sessionProjections') {
+      return {
+        getProjections: () => ({
+          values: {
+            modelSelection: {
+              lastUsed: { provider: 'old', model: 'old-model' },
+              next: { provider: 'new', model: 'new-model' },
+            },
+          },
+        }),
+        stateOf: () => { throw new Error('不应调用废弃的 stateOf') },
+      }
+    }
+    return undefined
+  },
+}
+const modernModel = assistModelModule.readSessionModel([projectionCtxModern], 's1')
+check('兼容：model 读取优先 getProjections 视图（next），不触发 stateOf',
+  modernModel.selection?.model === 'new-model', JSON.stringify(modernModel))
+
+const projectionCtxFallback = {
+  get: name => {
+    if (name === 'sessions') return { get: () => compatSession }
+    if (name === 'sessionProjections') {
+      return {
+        getProjections: () => { throw new Error('new api broken') },
+        stateOf: (_session, _key) => ({ lastUsed: { provider: 'legacy', model: 'legacy-model' }, pending: null }),
+      }
+    }
+    return undefined
+  },
+}
+const fallbackModel = assistModelModule.readSessionModel([projectionCtxFallback], 's1')
+check('兼容：getProjections 抛错时回退 stateOf（0.2.x）',
+  fallbackModel.selection?.model === 'legacy-model', JSON.stringify(fallbackModel))
+
+// 17c) LLM 流：同时支持 0.3.x finish reason 与旧 error 块。
+const llmAcl = await import(pathToFileURL(resolve(SRC, 'acl', 'host', 'llm.ts')).href)
+const llmSignal = new AbortController().signal
+let capturedLlmOptions
+const compatLlm = {
+  stream(options) {
+    capturedLlmOptions = options
+    return (async function* generate() {
+      yield { type: 'text-delta', text: '兼容文本' }
+      yield { type: 'finish', reason: 'stop' }
+    })()
+  },
+}
+const compatText = await llmAcl.generateText(compatLlm, {
+  provider: 'p', model: 'm', prompt: '你好', signal: llmSignal,
+})
+check('兼容：LLM 请求使用最小 user 消息且旧字符串 finish 正常结束',
+  compatText === '兼容文本'
+  && capturedLlmOptions?.messages?.[0]?.role === 'user'
+  && capturedLlmOptions?.messages?.[0]?.source === undefined
+  && capturedLlmOptions?.messages?.[0]?.id === undefined,
+  JSON.stringify({ text: compatText, message: capturedLlmOptions?.messages?.[0] }))
+
+const finishError = {
+  stream() {
+    return (async function* generate() {
+      yield { type: 'finish', reason: { kind: 'error', failure: { message: '额度已用尽', code: 'RATE_LIMIT' } } }
+    })()
+  },
+}
+const finishErrorThrown = await rejectionOf(() => llmAcl.generateText(finishError, {
+  provider: 'p', model: 'm', prompt: 'x', signal: llmSignal,
+}))
+check('兼容：0.3.x finish error 抛出真实失败原因',
+  finishErrorThrown instanceof Error && finishErrorThrown.message.includes('额度已用尽'),
+  String(finishErrorThrown))
+
+const finishAborted = {
+  stream() {
+    return (async function* generate() {
+      yield { type: 'finish', reason: { kind: 'aborted', failure: { message: '用户取消', code: 'ABORTED' } } }
+    })()
+  },
+}
+const finishAbortedThrown = await rejectionOf(() => llmAcl.generateText(finishAborted, {
+  provider: 'p', model: 'm', prompt: 'x', signal: llmSignal,
+}))
+check('兼容：0.3.x finish aborted 抛出失败原因',
+  finishAbortedThrown instanceof Error && finishAbortedThrown.message.includes('用户取消'),
+  String(finishAbortedThrown))
+
+const legacyErrorChunk = {
+  stream() {
+    return (async function* generate() {
+      yield { type: 'error', error: new Error('legacy boom') }
+    })()
+  },
+}
+const legacyErrorThrown = await rejectionOf(() => llmAcl.generateText(legacyErrorChunk, {
+  provider: 'p', model: 'm', prompt: 'x', signal: llmSignal,
+}))
+check('兼容：旧版 { type: "error" } 流块仍会抛出',
+  legacyErrorThrown instanceof Error && legacyErrorThrown.message.includes('legacy boom'),
+  String(legacyErrorThrown))
+
+// 17d) 原生右侧栏：0.3.x 的 guide id、mounted 校验与 tabsIn，覆盖旧版 list 回退。
+const nativeSidebar = await import(pathToFileURL(resolve(SRC, 'acl', 'client', 'sidebar-native.ts')).href)
+const nativeSpec = {
+  betterId: 'compat-better',
+  nativeKind: 'compat-kind',
+  nativeId: 'compat-id',
+  title: '兼容侧栏',
+  description: '兼容测试',
+  order: 1,
+  renderBetter: () => null,
+}
+let registeredNative
+const fakeNativeTabs = {
+  register(definition) {
+    registeredNative = definition
+    return () => {}
+  },
+}
+nativeSidebar.registerNativeType({ effect: () => {} }, fakeNativeTabs, nativeSpec)
+check('兼容：原生侧栏 guide 条目带 id（0.3.x 必填）',
+  registeredNative?.guide?.[0]?.id === 'compat-id', JSON.stringify(registeredNative?.guide))
+
+let nativeOpenCount = 0
+let blockedOpenError
+try {
+  nativeSidebar.openNative({
+    tabs: fakeNativeTabs,
+    right: {
+      mounted: { getSnapshot: () => undefined },
+      openTab: () => { nativeOpenCount += 1 },
+    },
+  }, nativeSpec)
+} catch (error) {
+  blockedOpenError = error
+}
+check('兼容：0.3.x mounted 明确无会话时不调用 openTab',
+  nativeOpenCount === 0 && blockedOpenError instanceof Error, String(blockedOpenError))
+nativeSidebar.openNative({
+  tabs: fakeNativeTabs,
+  right: { openTab: () => { nativeOpenCount += 1 } },
+}, nativeSpec)
+check('兼容：没有 mounted 的旧宿主 openNative 仍可调用',
+  nativeOpenCount === 1, String(nativeOpenCount))
+
+const closedNative = []
+nativeSidebar.closeNativeTabsOfKind({
+  tabs: fakeNativeTabs,
+  right: {
+    mounted: { getSnapshot: () => 's1' },
+    tabsIn: sessionId => (sessionId === 's1'
+      ? [{ id: 'new-tab', kind: 'compat-kind' }, { id: 'other', kind: 'other-kind' }]
+      : []),
+    active: () => ({ id: 'active-tab', kind: 'compat-kind' }),
+    close: id => { closedNative.push(id) },
+  },
+}, 'compat-kind')
+check('兼容：0.3.x 通过 tabsIn 清理同 kind 标签（含非激活）',
+  closedNative.includes('new-tab') && !closedNative.includes('other'), JSON.stringify(closedNative))
+
+const closedLegacy = []
+nativeSidebar.closeNativeTabsOfKind({
+  tabs: fakeNativeTabs,
+  right: {
+    list: () => [{ id: 'legacy-tab', kind: 'compat-kind' }],
+    close: id => { closedLegacy.push(id) },
+  },
+}, 'compat-kind')
+check('兼容：旧宿主 list() 清理路径仍可用',
+  closedLegacy.includes('legacy-tab'), JSON.stringify(closedLegacy))
 
 if (failed > 0) {
   console.error(`\n${failed} 项工具测试未通过。`)

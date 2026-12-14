@@ -303,8 +303,9 @@ src/acl/                              DSH 防腐层（Anti-Corruption Layer）�
   host/                               服务端宿主适配（工具、路由、LLM、模型投影、子代理）
     types.ts                          DSH 服务端最小宿主契约（零外部包依赖）
     runtime.ts                        服务安全读取、effect 托管、工具注册、mountFetchRoutes
-    model.ts                          会话模型投影、默认模型、Session 探测（全 try/catch）
-    llm.ts                            llm.stream 单次补全适配（动态 id + 流内 error 块识别）
+    model.ts                          会话模型投影（getProjections → stateOf 回退）、默认模型
+    session-lookup.ts                 Session / Agent 查找（agents.get 优先，旧宿主回退 sessions）
+    llm.ts                            llm.stream 单次补全适配（finish error/aborted + 旧 error 块兼容）
     subagents.ts                      前台委托运行（startActivation 契约 + 旧 start() 兼容 + 双失败 AggregateError）
     subagents-probe.ts                能力探测、provider 选择（getProvider / 旧 list 兼容）与原型链方法扫描
     subagents-types.ts                子代理适配层类型（与宿主 SubagentActivation* 同形）
@@ -314,7 +315,7 @@ src/acl/                              DSH 防腐层（Anti-Corruption Layer）�
     slots.ts                          槽位批量注册与会话 conversation.send（返回 SendResult）
     store.ts                          defineScopedStore（按 scopeKey 缓存）与独立 useRef eq 记忆槽
     sidebar-better.ts                 dsh-better-sidebar 通用适配器（三重前置自证）
-    sidebar-native.ts                 DSH 原生右侧栏通用适配器（guide 入口 + 同类 tab 全清理）
+    sidebar-native.ts                 DSH 原生右侧栏适配器（guide id、mounted 校验、tabsIn/list 清理兼容）
     sidebar.ts                        通用双级侧栏接入器：dsh-better-sidebar → DSH 原生右侧栏
 src/client/index.ts                   client 聚合入口：经防腐层装配双组件侧栏与槽位（无 UI 实现）
 src/components/                       两个独立业务组件（互不 import，且不直接触碰 DSH 宿主 API）

@@ -8,12 +8,17 @@
  *  - 失败时返回明确卡住的步骤，便于定位。
  */
 import { firstService } from './runtime.js'
+import { normalizeContexts } from './session-lookup.js'
 import type { LookupContext, ModelRoute, ModelRouteLookup } from './types.js'
+
+export { findAgent, findSession, isSessionLike } from './session-lookup.js'
 
 /** 投影状态最小形状。 */
 interface ModelSelectionState {
   readonly lastUsed?: unknown
   readonly pending?: unknown
+  /** DSH 0.3.x `getProjections()` 返回的客户端视图字段。 */
+  readonly next?: unknown
 }
 
 /** `sessions` 服务最小面。 */
@@ -24,6 +29,7 @@ interface SessionsLike {
 
 /** `sessionProjections` 服务最小面。 */
 interface ProjectionsLike {
+  readonly getProjections?: (session: unknown, keys?: readonly string[]) => unknown
   readonly stateOf?: (session: unknown, key: string) => unknown
 }
 
@@ -54,66 +60,60 @@ function shortId(id: string): string {
   return id.length <= 10 ? id : `${id.slice(0, 8)}…`
 }
 
-/** 归一化上下文列表（兼容单上下文入参）。 */
-function normalizeContexts(contexts: readonly LookupContext[] | LookupContext): LookupContext[] {
-  const list = Array.isArray(contexts) ? contexts : [contexts]
-  return list.filter((item): item is LookupContext => item !== undefined && item !== null)
-}
-
 /**
- * Session 鸭子类型判据：`subagents.start` 会往父级上 `append`。
- * @param value - 候选值。
- * @returns 是否像一个可作为父级的 Session。
+ * 读一次 `modelSelection` 状态：优先 0.3.x 的 `getProjections()`，旧宿主回退
+ * 已弃用的 `stateOf(session, key)`。两条路都失败时给出可诊断原因。
+ * @param projections - 投影服务。
+ * @param session - 目标会话。
+ * @returns 状态与失败原因。
  */
-export function isSessionLike(value: unknown): boolean {
-  return typeof value === 'object' && value !== null
-    && typeof (value as { append?: unknown }).append === 'function'
-}
-
-/**
- * 按 id 从上下文列表探测出可作为子代理父级的 Session（所有宿主调用均包 `try/catch`）。
- * @param contexts - 上下文列表（作用域在前、外层在后）。
- * @param sessionId - 会话标识。
- * @returns Session；取不到时返回 `undefined`。
- */
-export function findSession(
-  contexts: readonly LookupContext[] | LookupContext,
-  sessionId: string,
-): unknown {
-  const live = normalizeContexts(contexts)
-  const sessions = firstService<Record<string, unknown>>(live, 'sessions')
-  if (sessions === undefined) return undefined
-
-  for (const name of ['get', 'byId', 'find', 'resolve']) {
-    const fn = sessions[name]
-    if (typeof fn !== 'function') continue
+function readProjectionState(
+  projections: ProjectionsLike,
+  session: unknown,
+): { state?: ModelSelectionState; reason?: string } {
+  const failures: string[] = []
+  const getProjections = projections.getProjections
+  if (typeof getProjections === 'function') {
     try {
-      const value = (fn as (id: string) => unknown).call(sessions, sessionId)
-      if (isSessionLike(value)) return value
-    } catch {
-      // 忽略该候选方法抛错，尝试下一个
-    }
-  }
-
-  if (typeof sessions['scope'] === 'function') {
-    try {
-      const scope = (sessions['scope'] as (id: string) => Record<string, unknown> | undefined)
-        .call(sessions, sessionId)
-      const owned = scope?.['session']
-      if (isSessionLike(owned)) return owned
-      if (typeof scope?.['get'] === 'function') {
-        const viaGet = (scope['get'] as (name: string) => unknown).call(scope, 'session')
-        if (isSessionLike(viaGet)) return viaGet
+      const snapshot = getProjections.call(projections, session, ['modelSelection'])
+      const values = typeof snapshot === 'object' && snapshot !== null
+        ? (snapshot as Record<string, unknown>)['values']
+        : undefined
+      const value = typeof values === 'object' && values !== null
+        ? (values as Record<string, unknown>)['modelSelection']
+        : undefined
+      if (typeof value === 'object' && value !== null) {
+        return { state: value as ModelSelectionState }
       }
-    } catch {
-      return undefined
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      failures.push(`getProjections: ${detail}`)
     }
   }
-  return undefined
+  const stateOf = projections.stateOf
+  if (typeof stateOf === 'function') {
+    try {
+      const value = stateOf.call(projections, session, 'modelSelection')
+      if (typeof value === 'object' && value !== null) {
+        return { state: value as ModelSelectionState }
+      }
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      failures.push(`stateOf: ${detail}`)
+    }
+  }
+  if (typeof getProjections !== 'function' && typeof stateOf !== 'function') {
+    return { reason: 'sessionProjections 服务没有 getProjections(session, keys) 或 stateOf(session, key)' }
+  }
+  return {
+    reason: failures.length > 0
+      ? `读取会话投影时出错（${failures.join('; ')}）`
+      : '这个会话还没有模型选择（先在本会话里发一条消息，让它跑过一轮请求）',
+  }
 }
 
 /**
- * 从会话投影里读出当前模型（`pending ?? lastUsed`）。
+ * 从会话投影里读出当前模型（0.3.x 视图 `next`，旧状态 `pending`；最后回退 `lastUsed`）。
  * @param contexts - 上下文列表。
  * @param sessionId - 目标会话。
  * @returns 模型选择或失败原因。
@@ -152,20 +152,13 @@ export function readSessionModel(
     }
   }
   if (projections === undefined) return { reason: '拿不到 sessionProjections 服务' }
-  const stateOf = projections.stateOf
-  if (typeof stateOf !== 'function') return { reason: 'sessionProjections 服务没有 stateOf(session, key)' }
-
-  let state: ModelSelectionState | undefined
-  try {
-    state = stateOf.call(projections, session, 'modelSelection') as ModelSelectionState | undefined
-  } catch (error) {
-    const detail = (error instanceof Error ? error.message : String(error)).slice(0, 120)
-    return { reason: `读取会话投影时出错（${detail}）` }
+  const read = readProjectionState(projections, session)
+  if (read.state === undefined) {
+    return { reason: read.reason ?? '这个会话还没有模型选择（先在本会话里发一条消息，让它跑过一轮请求）' }
   }
-  if (typeof state !== 'object' || state === null) {
-    return { reason: '这个会话还没有模型选择（先在本会话里发一条消息，让它跑过一轮请求）' }
-  }
-  const picked = narrowSelection(state.pending) ?? narrowSelection(state.lastUsed)
+  const picked = narrowSelection(read.state.next)
+    ?? narrowSelection(read.state.pending)
+    ?? narrowSelection(read.state.lastUsed)
   return picked === undefined
     ? { reason: '投影里没有可用的 provider / model' }
     : { selection: picked }

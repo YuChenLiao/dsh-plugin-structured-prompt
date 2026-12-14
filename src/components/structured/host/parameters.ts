@@ -168,7 +168,7 @@ export const TOOL_PARAMETERS_SCHEMA = {
         },
       },
       description: 'Optional — run the built prompt as a foreground subagent instead of returning it. '
-        + 'Requires the host subagents service to expose both `list()` and `start()`; if unavailable in the current DSH build, this argument fails with a readable error.',
+        + 'Requires the host subagents service (`startActivation()` + `getProvider()`, with legacy `start()` fallback); if unavailable in the current DSH build, this argument fails with a readable error.',
     },
   },
 }
