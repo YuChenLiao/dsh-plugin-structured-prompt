@@ -25,7 +25,7 @@ export interface SessionsService {
 
 /** 槽位注册面最小面。 */
 export interface SlotsService {
-  inject(key: string, callback: () => void): unknown
+  inject(key: string, callback: () => void | (() => void)): unknown
   register(options: Record<string, unknown>, component: unknown): unknown
 }
 

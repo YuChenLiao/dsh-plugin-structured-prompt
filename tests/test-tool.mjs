@@ -2552,6 +2552,67 @@ nativeSidebar.closeNativeTabsOfKind({
 check('兼容：旧宿主 list() 清理路径仍可用',
   closedLegacy.includes('legacy-tab'), JSON.stringify(closedLegacy))
 
+// 17e) DSH 0.4.x 适配：ToolDefinition.host、openTabIn / closeIn、engines.dsh 范围。
+check('兼容：build_structured_prompt 声明 host: independent（0.4.x 执行主机）',
+  toolModule.createStructuredPromptTool().host === 'independent',
+  String(toolModule.createStructuredPromptTool().host))
+
+const openTabInCalls = []
+let fallbackOpenCount = 0
+nativeSidebar.openNative({
+  tabs: fakeNativeTabs,
+  right: {
+    mounted: { getSnapshot: () => undefined },
+    openTabIn: (sessionId, kind) => {
+      openTabInCalls.push({ sessionId, kind })
+      return 'tab-1'
+    },
+    openTab: () => { fallbackOpenCount += 1 },
+  },
+}, nativeSpec, 's-bg')
+check('兼容：0.4.x openNative 优先调用 openTabIn(sessionId, kind) 且不依赖 mounted',
+  openTabInCalls.length === 1
+  && openTabInCalls[0].sessionId === 's-bg'
+  && openTabInCalls[0].kind === 'compat-kind'
+  && fallbackOpenCount === 0,
+  JSON.stringify({ openTabInCalls, fallbackOpenCount }))
+
+let undefinedFallbackCount = 0
+nativeSidebar.openNative({
+  tabs: fakeNativeTabs,
+  right: {
+    mounted: { getSnapshot: () => 's-active' },
+    openTabIn: () => undefined,
+    openTab: () => { undefinedFallbackCount += 1 },
+  },
+}, nativeSpec, 's-unadopted')
+check('兼容：openTabIn 返回 undefined 时回落 mounted 校验与 openTab',
+  undefinedFallbackCount === 1, String(undefinedFallbackCount))
+
+const closeInCalls = []
+const closeFallbackCalls = []
+nativeSidebar.closeNativeTabsOfKind({
+  tabs: fakeNativeTabs,
+  right: {
+    tabsIn: sessionId => (sessionId === 's-target'
+      ? [{ id: 'bg-tab', kind: 'compat-kind' }]
+      : []),
+    closeIn: (sessionId, tabId) => { closeInCalls.push({ sessionId, tabId }) },
+    close: id => { closeFallbackCalls.push(id) },
+  },
+}, 'compat-kind', 's-target')
+check('兼容：0.4.x closeNativeTabsOfKind 优先调用 closeIn(sessionId, tabId)',
+  closeInCalls.length === 1
+  && closeInCalls[0].sessionId === 's-target'
+  && closeInCalls[0].tabId === 'bg-tab'
+  && closeFallbackCalls.length === 0,
+  JSON.stringify({ closeInCalls, closeFallbackCalls }))
+
+const pkgManifest = JSON.parse(readFileSync(resolve(SRC, '..', 'package.json'), 'utf8'))
+check('兼容：engines.dsh 放行 0.4.x 且不含 <0.4.0 上限',
+  pkgManifest.engines?.dsh === '>=0.2.2-rc.5 <0.5.0-0',
+  String(pkgManifest.engines?.dsh))
+
 if (failed > 0) {
   console.error(`\n${failed} 项工具测试未通过。`)
   process.exit(1)

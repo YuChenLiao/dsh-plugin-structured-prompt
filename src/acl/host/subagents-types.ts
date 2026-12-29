@@ -12,7 +12,6 @@ export type SubagentCaller = 'tool' | 'assist'
 /** 子代理结果（与宿主 `SubagentResult` 同形）。 */
 export interface SubagentResultLike {
   readonly output: readonly unknown[]
-  readonly structured?: unknown
   readonly diagnostic?: string
   readonly stopReason: string
 }

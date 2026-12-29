@@ -23,6 +23,8 @@ export interface NativeTabRecord {
 /** 宿主原生右侧栏操作面最小面。 */
 export interface NativeRightService {
   openTab(kind: string): void
+  /** DSH 0.4.x：按指定会话打开 tab；该会话视图未就绪时返回 undefined。 */
+  openTabIn?(sessionId: string, kind: string): unknown
   /** DSH 0.3.x：当前主列显示的会话快照（undefined 表示没有可见会话）。 */
   readonly mounted?: { getSnapshot?: () => unknown }
   /** DSH 0.3.x 具体 controller 的按会话 tab 读取入口。 */
@@ -31,6 +33,8 @@ export interface NativeRightService {
   list?(): readonly NativeTabRecord[]
   tabs?(): readonly NativeTabRecord[]
   close?(tabId: string): void
+  /** DSH 0.4.x：关闭指定会话的 tab（不限于当前在屏会话）。 */
+  closeIn?(sessionId: string, tabId: string): void
 }
 
 /** 原生右侧栏一对服务。 */
@@ -115,7 +119,7 @@ export function closeNativeTabsOfKind(
   sessionId?: string,
 ): void {
   const right = services?.right
-  if (right === undefined || typeof right.close !== 'function') return
+  if (right === undefined || (typeof right.close !== 'function' && typeof right.closeIn !== 'function')) return
   const seen = new Set<string>()
   const collect = (records: readonly NativeTabRecord[] | undefined): void => {
     if (!Array.isArray(records)) return
@@ -143,7 +147,11 @@ export function closeNativeTabsOfKind(
   }
   for (const id of seen) {
     try {
-      right.close(id)
+      if (targetSession !== undefined && typeof right.closeIn === 'function') {
+        right.closeIn(targetSession, id)
+      } else if (typeof right.close === 'function') {
+        right.close(id)
+      }
     } catch (error) {
       console.warn(`[structured-prompt] 关闭原生 tab 失败（${id}）：`, error)
     }
@@ -154,9 +162,18 @@ export function closeNativeTabsOfKind(
  * 打开（或聚焦）原生右侧栏 tab。
  * @param services - 原生服务对。
  * @param spec - tab 规格。
+ * @param sessionId - 可选目标会话；0.4.x 可借此优先走 `openTabIn()`。
  */
-export function openNative(services: NativeSidebarServices, spec: SidebarTabSpec): void {
+export function openNative(
+  services: NativeSidebarServices,
+  spec: SidebarTabSpec,
+  sessionId?: string,
+): void {
   const right = services.right
+  if (sessionId !== undefined && typeof right.openTabIn === 'function') {
+    const opened = right.openTabIn(sessionId, spec.nativeKind)
+    if (opened !== undefined) return
+  }
   if (typeof right.mounted?.getSnapshot === 'function') {
     const mountedSession = right.mounted.getSnapshot()
     if (mountedSession === undefined || mountedSession === null) {

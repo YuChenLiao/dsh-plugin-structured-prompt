@@ -204,7 +204,7 @@ export function mountSidebarTab(ctx: ClientHostContext, spec: SidebarTabSpec): S
           const fallback = probeNative(ctx)
           if (fallback !== undefined && wireNative(fallback, true)) {
             try {
-              openNative(fallback, spec)
+              openNative(fallback, spec, sessionId)
               failure = undefined
               return { ok: true }
             } catch (nativeError) {
@@ -221,7 +221,7 @@ export function mountSidebarTab(ctx: ClientHostContext, spec: SidebarTabSpec): S
 
       if (which === 'native' && native !== undefined) {
         try {
-          openNative(native, spec)
+          openNative(native, spec, sessionId)
           failure = undefined
           return { ok: true }
         } catch (error) {

@@ -25,7 +25,8 @@ export const SIDEBAR_TAB_SLOT = 'sidebar.right.pane.tab'
 export function mountSlots(ctx: ClientHostContext, entries: readonly SlotEntry[]): void {
   for (const entry of entries) {
     ctx.slots.inject(entry.name, () => {
-      ctx.slots.register(entry.options, entry.component)
+      const dispose = ctx.slots.register(entry.options, entry.component)
+      return typeof dispose === 'function' ? (dispose as () => void) : undefined
     })
   }
 }

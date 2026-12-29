@@ -11,7 +11,7 @@ import {
   resolveProviderName,
   runForeground,
 } from '../../../acl/host/subagents.js'
-import type { HostContext, TextBlockLike } from '../../../acl/host/types.js'
+import type { HostContext, TextBlockLike, ToolHostMode } from '../../../acl/host/types.js'
 import { narrowArgs, prefer } from './args.js'
 import { buildFromArgs } from './build.js'
 import type { StructuredPromptValue } from './build.js'
@@ -44,6 +44,7 @@ export interface ToolDefinitionLike {
   readonly name: string
   readonly description: string
   readonly parameters: Record<string, unknown>
+  readonly host?: ToolHostMode
   readonly output: {
     readonly schema: Record<string, unknown>
     render(args: unknown, value: StructuredPromptOutput): TextBlock[]
@@ -66,6 +67,7 @@ export function createStructuredPromptTool(
     name: STRUCTURED_PROMPT_TOOL,
     description: TOOL_DESCRIPTION,
     parameters: TOOL_PARAMETERS_SCHEMA,
+    host: 'independent',
     output: {
       schema: TOOL_OUTPUT_SCHEMA,
       render: (_args, value) => {
@@ -101,7 +103,7 @@ export function createStructuredPromptTool(
       const delegate = narrowed.delegate
       if (delegate === undefined) return { ...built, delegated: '', delegation: '' }
 
-      // 先经防腐层统一探测 `list()` 与 `start()`，在读取 provider 列表之前即挡住不完整的远程句柄。
+      // 先经防腐层统一探测子代理启动能力，在解析 provider 之前即挡住不完整的服务句柄。
       const rawSubagents = getService(ctx, 'subagents')
       const subagents = assertSubagentsCapable(rawSubagents, 'tool')
       if (exec.agent === undefined) {

@@ -115,6 +115,9 @@ export interface SubagentStartRequestLike {
   readonly signal: AbortSignal
 }
 
+/** 工具与执行主机的关系（DSH 0.3.0-rc.3+ / 0.4.0 `ToolDefinition.host`）。 */
+export type ToolHostMode = 'bound' | 'explicit' | 'independent'
+
 /** 宿主 `subagents` 服务的最小面。 */
 export interface SubagentsServiceLike {
   list(): string[]

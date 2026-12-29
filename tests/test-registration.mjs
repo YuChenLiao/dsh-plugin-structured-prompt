@@ -36,6 +36,8 @@ const libraryClient = await import(pathToFileURL(resolve(SRC, 'components', 'lib
 function makeSidebarCtx(options = {}) {
   const registrations = []
   const injected = []
+  const slotDisposers = []
+  const registerDisposers = []
   const effects = []
   const sent = []
   const nativeTypes = []
@@ -129,11 +131,13 @@ function makeSidebarCtx(options = {}) {
     slots: {
       inject: (name, callback) => {
         injected.push(name)
-        callback()
+        slotDisposers.push(callback())
       },
       register: (slotOptions, component) => {
         registrations.push({ options: slotOptions, component })
-        return () => {}
+        const disposer = () => {}
+        registerDisposers.push(disposer)
+        return disposer
       },
     },
   }
@@ -145,7 +149,7 @@ function makeSidebarCtx(options = {}) {
   }
 
   return {
-    ctx, options, registrations, injected, effects, sent,
+    ctx, options, registrations, injected, slotDisposers, registerDisposers, effects, sent,
     nativeTypes, nativeOpened, nativeClosed, nativeDisposed,
     betterTypes, betterOpened, betterDisposed, pendingInjects,
     provideNative() {
@@ -181,6 +185,10 @@ check('彻底废除弹窗：零 conversation.input.dock 注册',
   bench.registrations.every(entry => entry.options.name !== 'conversation.input.dock'))
 check('apply() 共注册 5 条槽位（3 个工具栏入口 + 2 个侧栏 tab 主体）',
   bench.registrations.length === 5, `实际 ${bench.registrations.length}`)
+check('slots.inject 回调均透传 slots.register 返回的 disposer（对齐 0.4.x SlotInjectionEffect）',
+  bench.slotDisposers.length === 5
+  && bench.registerDisposers.length === 5
+  && bench.slotDisposers.every((fn, idx) => typeof fn === 'function' && fn === bench.registerDisposers[idx]))
 check('apply() 不再自己注入样式（由构建产物承担）',
   bench.effects.every(label => !String(label).includes('style')), bench.effects.join(' | '))
 
